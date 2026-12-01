@@ -116,6 +116,8 @@ pub struct NoteStyle {
     pub shadow: f32,
     /// Strength of the colour cover fading in from the top, 0 = plain page.
     pub cover: f32,
+    /// How visible notes are: the whole-window alpha, 0.05 = barely there, 1 = solid.
+    pub opacity: f32,
     /// Size a note starts from as it appears (it grows to full size while fading in).
     pub appear_scale: f32,
     /// Colour of new notes.
@@ -264,6 +266,7 @@ impl Default for NoteStyle {
             line_height: 1.5,
             shadow: 1.0,
             cover: 1.0,
+            opacity: 1.0,
             appear_scale: 0.97,
             default_color: NewNoteColor::Cycle,
             compact: CompactStyle::default(),
@@ -548,6 +551,14 @@ const SETTINGS: &[Setting] = &[
     num_setting!("notes", "line_height", 1.0, 2.5, notes.line_height, "multiple of the font size"),
     num_setting!("notes", "shadow", 0.0, 2.0, notes.shadow, "0 = none, 2 = strong"),
     num_setting!("notes", "cover", 0.0, 1.0, notes.cover, "colour fading in from the top: 0 = plain, 1 = full"),
+    num_setting!(
+        "notes",
+        "opacity",
+        0.05,
+        1.0,
+        notes.opacity,
+        "how see-through notes are, 0.05 - 1 (faded notes go below this)"
+    ),
     Setting {
         section: "notes",
         key: "default_color",
@@ -641,7 +652,14 @@ const SETTINGS: &[Setting] = &[
         notes.fade.after,
         "seconds without focus or the pointer before a note fades"
     ),
-    num_setting!("notes.fade", "opacity", 0.05, 1.0, notes.fade.opacity, "how visible a faded note stays, 0.05 - 1"),
+    num_setting!(
+        "notes.fade",
+        "opacity",
+        0.05,
+        1.0,
+        notes.fade.opacity,
+        "how visible a faded note stays, 0.05 - 1 (scaled by [notes] opacity)"
+    ),
     Setting {
         section: "notes.fade",
         key: "which",
@@ -1195,6 +1213,17 @@ mod tests {
         let cfg = Config::parse("[notes.fade]\nafter = 0\nopacity = 3\nwhich = sometimes\n");
         assert_eq!((cfg.notes.fade.after, cfg.notes.fade.opacity, cfg.notes.fade.which), (1.0, 1.0, FadeWhich::OnTop));
         assert_eq!(Config::parse("[notes.fade]\nwhich = On-Top\n").notes.fade.which, FadeWhich::OnTop);
+    }
+
+    #[test]
+    fn note_opacity_setting() {
+        assert_eq!(Config::defaults().notes.opacity, 1.0, "notes are solid by default");
+        let cfg = Config::parse("[notes]\nopacity = 0.4\n");
+        assert_eq!(cfg.notes.opacity, 0.4);
+        assert_eq!(Config::parse(&cfg.render()).notes.opacity, 0.4);
+        // Out of range values are clamped.
+        assert_eq!(Config::parse("[notes]\nopacity = 0\n").notes.opacity, 0.05);
+        assert_eq!(Config::parse("[notes]\nopacity = 2\n").notes.opacity, 1.0);
     }
 
     #[test]

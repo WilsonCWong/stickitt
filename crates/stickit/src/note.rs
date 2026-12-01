@@ -828,6 +828,11 @@ impl Note {
         Some(None)
     }
 
+    /// The window alpha: the `[notes] opacity` baseline under the appear and idle-fade animation.
+    fn alpha(&self) -> u8 {
+        (self.opacity.value().clamp(0.0, 1.0) * self.st.opacity.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+
     fn render_compact(&mut self, shared: &mut Shared) {
         let PhysicalSize { width, height } = self.window.inner_size();
         let s = self.scale();
@@ -851,7 +856,7 @@ impl Note {
             kx + kw - pad - badge_w - text_x,
         );
         let radius = (c.radius * s).min(kh / 2.0);
-        let opacity = (self.opacity.value().clamp(0.0, 1.0) * 255.0) as u8;
+        let opacity = self.alpha();
         let (hovered, ringing, shadow) = (self.hovered, self.ringing, self.st.shadow);
         let mid = ky + kh / 2.0;
         let swash = &mut shared.swash;
@@ -4391,7 +4396,7 @@ impl Note {
             0.0
         };
         let chrome = self.chrome.value().clamp(0.0, 1.0);
-        let opacity = (self.opacity.value().clamp(0.0, 1.0) * 255.0) as u8;
+        let opacity = self.alpha();
         let fade = |item: &BarItem, alpha: u8| if item.fade { (alpha as f32 * chrome) as u8 } else { alpha };
         let buffer = &mut self.buffer;
         let (fonts, swash) = (&mut shared.fonts, &mut shared.swash);

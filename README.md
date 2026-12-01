@@ -309,6 +309,7 @@ width         = 220
 | `radius` | `18` | Corner radius |
 | `shadow` | `1` | `0` none, `2` strong |
 | `cover` | `1` | The colour fading in from the top: `0` plain, `1` full |
+| `opacity` | `1` | How see-through every note is, `0.05`–`1` |
 | `appear_scale` | `0.97` | Size a note grows from as it appears; `1` fades only |
 | `table_buttons` | `false` | **+** buttons on a table's edges to add a row or a column |
 
@@ -343,7 +344,7 @@ notes with a menu open and ringing reminders never fade.
 |---|---|---|
 | `enabled` | `false` | Turn fading on |
 | `after` | `30` | Seconds without focus or the pointer before a note fades |
-| `opacity` | `0.35` | How visible a faded note stays, `0.05`–`1` |
+| `opacity` | `0.35` | How visible a faded note stays, `0.05`–`1` (scaled by `[notes] opacity`) |
 | `which` | `on_top` | `on_top`: only always-on-top notes; `all`: every note |
 | `compact` | `true` | Compact (one-line) notes fade too |
 
