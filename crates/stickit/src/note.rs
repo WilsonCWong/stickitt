@@ -2150,6 +2150,11 @@ impl Note {
                 }
                 "v" => {
                     if let Some(t) = shared.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
+                        // Pasting a link over a selection turns the selection into its text.
+                        let t = match self.doc.selected_text() {
+                            Some(sel) => crate::markdown::paste_link(sel, &t).unwrap_or(t),
+                            None => t,
+                        };
                         self.doc.insert(&t);
                         text_changed = true;
                     }

@@ -74,7 +74,8 @@ Select text and a toolbar appears over it: **B**old, *I*talic, ~~S~~trikethrough
 toggles, so it also undoes itself. It is all plain Markdown underneath: `==green:On track==` is a
 background, `{red: overdue}` a text colour, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>
 highlights the selection. Click a link to open it (<kbd>Ctrl</kbd>+click or <kbd>⌘</kbd>+click also
-opens it, including while the raw Markdown is shown for editing).
+opens it, including while the raw Markdown is shown for editing). Pasting a link over a
+selection makes it a link: `[selection](link)`.
 
 A quote that starts with an emoji is a callout, a soft box like Notion's: `> 💡 Ship on Friday`
 (or **Callout** in the `/` menu).

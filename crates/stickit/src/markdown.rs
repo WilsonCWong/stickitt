@@ -229,10 +229,30 @@ pub fn is_callout(line: &str) -> bool {
     })
 }
 
+const URL_SCHEMES: [&str; 3] = ["https://", "http://", "mailto:"];
+
+/// A web or mail address, the only kinds a note links to: files and scripts are not.
+fn safe_url(u: &str) -> bool {
+    URL_SCHEMES.iter().any(|p| u.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
+}
+
+/// The markdown link a paste over `selection` makes: `[selection](url)` when the clipboard
+/// holds one web or mail address. A selection that spans lines, or that contains brackets,
+/// cannot sit inside `[...]`, so it is pasted as-is instead.
+pub fn paste_link(selection: &str, clipboard: &str) -> Option<String> {
+    let url = clipboard.trim();
+    if !safe_url(url) || url.contains(char::is_whitespace) {
+        return None;
+    }
+    if selection.is_empty() || selection.contains(['\n', '\r', '[', ']']) {
+        return None;
+    }
+    Some(format!("[{selection}]({url})"))
+}
+
 /// The web or mail address of the link at byte `col` of `line`: a `[text](url)` or a bare
 /// `https://…`. Anything else (files, scripts) is not a link to open.
 pub fn link_at(line: &str, col: usize) -> Option<&str> {
-    let safe = |u: &str| ["https://", "http://", "mailto:"].iter().any(|p| u.starts_with(p));
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -266,7 +286,7 @@ pub fn link_at(line: &str, col: usize) -> Option<&str> {
             if let Some(end) = line[close + 2..].find(')').map(|k| close + 2 + k) {
                 if (i..=end).contains(&col) {
                     let url = line[close + 2..end].trim();
-                    return safe(url).then_some(url);
+                    return safe_url(url).then_some(url);
                 }
                 i = end + 1;
                 continue;
@@ -277,7 +297,7 @@ pub fn link_at(line: &str, col: usize) -> Option<&str> {
     let start = line[..col.min(line.len())].rfind(char::is_whitespace).map_or(0, |k| k + 1);
     let end = line[start..].find(char::is_whitespace).map_or(line.len(), |k| start + k);
     let word = line[start..end].trim_end_matches(['.', ',', ')', ';']);
-    safe(word).then_some(word)
+    safe_url(word).then_some(word)
 }
 
 /// `line` without badge and text colour syntax: `==green:Won==` reads `Won` (for summaries).
@@ -485,6 +505,22 @@ mod tests {
         assert_eq!(link_at(todo, todo.find("milk").unwrap()), Some("https://shop.dev"));
         assert_eq!(link_at("[a [b] c](https://x.dev)", 2), Some("https://x.dev"), "nested text");
         assert_eq!(strip_marks("==green:Won== and {red: late}"), "Won and late");
+    }
+
+    #[test]
+    fn paste_turns_a_selection_into_a_link() {
+        assert_eq!(
+            paste_link("docs", "https://x.dev/a").as_deref(),
+            Some("[docs](https://x.dev/a)"),
+            "the selection becomes the link text"
+        );
+        assert_eq!(paste_link("mail", "  mailto:a@b.c\n").as_deref(), Some("[mail](mailto:a@b.c)"), "trimmed");
+        assert_eq!(paste_link("docs", "two words"), None, "not one address");
+        assert_eq!(paste_link("docs", "file:///etc"), None, "only web and mail links");
+        assert_eq!(paste_link("docs", "https://"), None, "an address needs a host");
+        assert_eq!(paste_link("two\nlines", "https://x.dev"), None, "a label cannot span lines");
+        assert_eq!(paste_link("a [b]", "https://x.dev"), None, "brackets break the label");
+        assert_eq!(paste_link("", "https://x.dev"), None, "nothing selected");
     }
 
     #[test]
