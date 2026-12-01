@@ -309,6 +309,9 @@ fn list<T>(value: &str, max: usize, parse: impl Fn(&str) -> Option<T>) -> Option
 pub struct GeneralSettings {
     /// An icon in the notification area (menu bar on macOS) with a quick menu.
     pub tray_icon: bool,
+    /// Windows: keep note windows out of the taskbar. They then show on every virtual desktop,
+    /// because Windows only pins a window to one while it has a taskbar entry.
+    pub hide_taskbar: bool,
     /// "Delete note" in a note's menu needs a second click.
     pub confirm_delete: bool,
     /// Days a deleted note stays in the trash.
@@ -323,6 +326,7 @@ impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
             tray_icon: true,
+            hide_taskbar: false,
             confirm_delete: true,
             trash_days: 30.0,
             undo_seconds: 6.0,
@@ -786,6 +790,13 @@ const SETTINGS: &[Setting] = &[
     },
     Setting {
         section: "general",
+        key: "hide_taskbar",
+        doc: "Windows: keep notes out of the taskbar (they then show on every virtual desktop)",
+        get: |c| c.general.hide_taskbar.to_string(),
+        set: |c, v| c.general.hide_taskbar = flag(v).unwrap_or(c.general.hide_taskbar),
+    },
+    Setting {
+        section: "general",
         key: "confirm_delete",
         doc: "\"Delete note\" in a note's menu asks for a second click",
         get: |c| c.general.confirm_delete.to_string(),
@@ -886,6 +897,12 @@ fn canonical_section(name: &str) -> &str {
 }
 
 impl Config {
+    /// Whether notes stay on their own virtual desktop. Windows only pins a window to one while
+    /// it has a taskbar entry, so hiding notes from the taskbar shows them on every desktop.
+    pub fn per_desktop_notes(&self) -> bool {
+        self.desktops.per_desktop && !(cfg!(windows) && self.general.hide_taskbar)
+    }
+
     fn defaults() -> Config {
         Config {
             general: GeneralSettings::default(),
@@ -1205,10 +1222,13 @@ mod tests {
 
     #[test]
     fn numbers_are_clamped_and_flags_parsed() {
-        let cfg = Config::parse("[notes.compact]\nheight = 5000\n[general]\nundo_seconds = 0\ntray_icon = off\n");
+        let cfg = Config::parse(
+            "[notes.compact]\nheight = 5000\n[general]\nundo_seconds = 0\ntray_icon = off\nhide_taskbar = on\n",
+        );
         assert_eq!(cfg.notes.compact.height, 80.0);
         assert_eq!(cfg.general.undo_seconds, 2.0);
         assert!(!cfg.general.tray_icon);
+        assert!(cfg.general.hide_taskbar);
     }
 
     #[test]

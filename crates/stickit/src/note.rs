@@ -509,7 +509,7 @@ impl Note {
         {
             use winit::platform::windows::WindowAttributesExtWindows;
             // Windows keeps a window on one virtual desktop only if it has a taskbar entry.
-            attrs = attrs.with_skip_taskbar(!shared.config.desktops.per_desktop);
+            attrs = attrs.with_skip_taskbar(!shared.config.per_desktop_notes());
         }
         #[cfg(target_os = "macos")]
         {
@@ -521,7 +521,7 @@ impl Note {
         let window = Rc::new(el.create_window(attrs)?);
         window.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
-        crate::desktops::show_on_all(&window, !shared.config.desktops.per_desktop);
+        crate::desktops::show_on_all(&window, !shared.config.per_desktop_notes());
         let surface = Surface::new(ctx, &window, false)?;
         let dark = crate::theme::is_dark(window.theme());
         let now = Instant::now();
@@ -1694,7 +1694,8 @@ impl Note {
     }
 
     /// Keeps the note on its own virtual desktop (`per_desktop`), or shows it on all of them.
-    /// Windows ties this to the taskbar entry; macOS to the window's Spaces behaviour.
+    /// Windows ties this to the taskbar entry (hidden when `[general] hide_taskbar` is on);
+    /// macOS to the window's Spaces behaviour.
     pub fn set_taskbar(&self, per_desktop: bool) {
         #[cfg(windows)]
         {

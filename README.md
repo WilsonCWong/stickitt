@@ -286,6 +286,7 @@ width         = 220
 |---|---|---|
 | `theme` | `auto` | `auto` follows the system's light or dark mode; `light` or `dark` picks one |
 | `tray_icon` | `true` | Icon in the notification area (menu bar) with a quick menu |
+| `hide_taskbar` | `false` | Windows: keep notes out of the taskbar; they then show on every virtual desktop |
 | `confirm_delete` | `true` | "Delete note" asks for a second click |
 | `trash_days` | `30` | Days a deleted note stays in the trash |
 | `undo_seconds` | `6` | How long the "Note deleted · Undo" toast stays |
