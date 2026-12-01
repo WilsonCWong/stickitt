@@ -233,15 +233,46 @@ pub fn is_callout(line: &str) -> bool {
 /// `https://…`. Anything else (files, scripts) is not a link to open.
 pub fn link_at(line: &str, col: usize) -> Option<&str> {
     let safe = |u: &str| ["https://", "http://", "mailto:"].iter().any(|p| u.starts_with(p));
+    let bytes = line.as_bytes();
     let mut i = 0;
-    while let Some(open) = line[i..].find('[').map(|k| i + k) {
-        let Some(close) = line[open..].find("](").map(|k| open + k) else { break };
-        let Some(end) = line[close..].find(')').map(|k| close + k) else { break };
-        if (open..=end).contains(&col) {
-            let url = line[close + 2..end].trim();
-            return safe(url).then_some(url);
+    while i < bytes.len() {
+        if bytes[i] != b'[' {
+            i += 1;
+            continue;
         }
-        i = end + 1;
+        // The `]` that closes this `[` (nested brackets in the text are allowed), which must
+        // be followed by `(`. A box like a to-do's `[ ]` is not a link: it has no matching
+        // `](`.
+        let mut depth = 0usize;
+        let mut close = None;
+        for (j, &b) in bytes.iter().enumerate().skip(i) {
+            match b {
+                b'[' => depth += 1,
+                b']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(j);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            i += 1;
+            continue;
+        };
+        if bytes.get(close + 1) == Some(&b'(') {
+            if let Some(end) = line[close + 2..].find(')').map(|k| close + 2 + k) {
+                if (i..=end).contains(&col) {
+                    let url = line[close + 2..end].trim();
+                    return safe(url).then_some(url);
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i = close + 1;
     }
     let start = line[..col.min(line.len())].rfind(char::is_whitespace).map_or(0, |k| k + 1);
     let end = line[start..].find(char::is_whitespace).map_or(line.len(), |k| start + k);
@@ -448,6 +479,11 @@ mod tests {
         assert_eq!(link_at(line, line.find("y.dev").unwrap()), Some("https://y.dev"));
         assert_eq!(link_at(line, line.find("[f]").unwrap() + 1), None, "only web and mail links");
         assert_eq!(link_at(line, 1), None);
+        // A to-do's box is not the start of a link, even with one later on the line.
+        let todo = "- [ ] buy [milk](https://shop.dev)";
+        assert_eq!(link_at(todo, todo.find("buy").unwrap()), None);
+        assert_eq!(link_at(todo, todo.find("milk").unwrap()), Some("https://shop.dev"));
+        assert_eq!(link_at("[a [b] c](https://x.dev)", 2), Some("https://x.dev"), "nested text");
         assert_eq!(strip_marks("==green:Won== and {red: late}"), "Won and late");
     }
 

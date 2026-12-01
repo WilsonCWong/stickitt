@@ -3578,6 +3578,17 @@ impl Note {
         (ls + info.indent <= off && off <= ls + at + 3).then_some((ls, le))
     }
 
+    /// The web or mail address of the link at byte `off`, if any.
+    fn link_at(&self, off: usize) -> Option<&str> {
+        let (ls, le) = self.doc.line_bounds(off);
+        markdown::link_at(&self.doc.text[ls..le], off - ls)
+    }
+
+    /// Whether byte `off` sits on the line shown as raw Markdown (the caret's line while editing).
+    fn raw_line_at(&self, off: usize) -> bool {
+        self.caret_line() == Some(self.doc.text[..off].matches('\n').count())
+    }
+
     /// A custom colour from a point on the hue strip.
     fn set_hue_from(&mut self, x: f32) {
         if let Some((sx, _, sw, _)) = self.hue_strip {
@@ -3753,8 +3764,15 @@ impl Note {
             },
             Zone::Button(_) | Zone::Popover => CursorIcon::Pointer,
             Zone::Bar | Zone::Outside => CursorIcon::Default,
-            Zone::Text if self.checkbox_at(self.hit_window(x, y)).is_some() => CursorIcon::Pointer,
-            Zone::Text => CursorIcon::Text,
+            Zone::Text => {
+                let off = self.hit_window(x, y);
+                let link = !self.raw_line_at(off) && self.link_at(off).is_some();
+                if self.checkbox_at(off).is_some() || link {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Text
+                }
+            }
         };
         self.window.set_cursor(icon);
     }
@@ -3837,20 +3855,23 @@ impl Note {
                 };
                 self.last_click = Some((now, (x, y), count));
                 let off = self.hit_window(x, y);
-                let open = if cfg!(target_os = "macos") { self.mods.super_key() } else { self.mods.control_key() };
-                if open && count == 1 {
-                    let (ls, le) = self.doc.line_bounds(off);
-                    if let Some(url) = markdown::link_at(&self.doc.text[ls..le], off - ls) {
-                        crate::input::open_url(url);
-                        return None;
-                    }
-                }
                 let shift = self.mods.shift_key();
+                // A to-do's box toggles on a single click, even on a line that also has a link.
                 if let (1, false, Some((ls, le))) = (count, shift, self.checkbox_at(off)) {
                     self.doc.toggle_check_at_line(ls, le);
                     self.pop_checkbox(ls);
                     self.changed(shared, true);
                     return None;
+                }
+                // A single click opens a link shown as such. On the caret's line the raw
+                // Markdown (`[text](url)`) is shown for editing, so there it still takes
+                // Ctrl/Cmd+click.
+                let mod_open = if cfg!(target_os = "macos") { self.mods.super_key() } else { self.mods.control_key() };
+                if count == 1 && !shift && (mod_open || !self.raw_line_at(off)) {
+                    if let Some(url) = self.link_at(off) {
+                        crate::input::open_url(url);
+                        return None;
+                    }
                 }
                 self.editing = true;
                 match count {
