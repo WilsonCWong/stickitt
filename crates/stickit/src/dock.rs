@@ -27,6 +27,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
+use winit::monitor::MonitorHandle;
 use winit::window::{CursorIcon, Window, WindowId, WindowLevel};
 
 // Logical pixels.
@@ -240,6 +241,56 @@ struct Tile {
     hit: Hit,
 }
 
+/// The monitor the dock is on, remembered between runs: its name and physical bounds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorRef {
+    pub name: Option<String>,
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+}
+
+impl MonitorRef {
+    /// Physical bounds as "x,y,w,h", saved so a monitor whose name is missing or shared
+    /// (macOS reports the model number) is still found.
+    pub fn bounds(&self) -> String {
+        format!("{},{},{},{}", self.position.x, self.position.y, self.size.width, self.size.height)
+    }
+
+    /// The saved monitor among `monitors`: by name when that names exactly one monitor, else by
+    /// its exact physical bounds. None when it is gone (the dock then takes the primary monitor).
+    pub fn find(monitors: &[MonitorHandle], name: Option<&str>, bounds: Option<&str>) -> Option<MonitorHandle> {
+        let described: Vec<_> = monitors.iter().map(|m| (m.name(), m.position(), m.size())).collect();
+        monitor_index(&described, name, bounds).and_then(|i| monitors.get(i).cloned())
+    }
+}
+
+/// Index in `monitors` (name, position, size) of the saved dock monitor: by name when it names
+/// exactly one monitor (macOS model numbers repeat), else by its exact physical bounds.
+fn monitor_index(
+    monitors: &[(Option<String>, PhysicalPosition<i32>, PhysicalSize<u32>)],
+    name: Option<&str>,
+    bounds: Option<&str>,
+) -> Option<usize> {
+    if let Some(name) = name.filter(|n| !n.is_empty()) {
+        let mut named = monitors.iter().enumerate().filter(|(_, (n, _, _))| n.as_deref() == Some(name));
+        if let (Some((i, _)), None) = (named.next(), named.next()) {
+            return Some(i);
+        }
+    }
+    let (x, y, w, h) = parse_bounds(bounds?)?;
+    monitors.iter().position(|(_, p, s)| p.x == x && p.y == y && s.width == w && s.height == h)
+}
+
+/// Parses "x,y,w,h" (see `MonitorRef::bounds`).
+fn parse_bounds(s: &str) -> Option<(i32, i32, u32, u32)> {
+    let mut parts = s.split(',').map(str::trim);
+    let x = parts.next()?.parse().ok()?;
+    let y = parts.next()?.parse().ok()?;
+    let w = parts.next()?.parse().ok()?;
+    let h = parts.next()?.parse().ok()?;
+    parts.next().is_none().then_some((x, y, w, h))
+}
+
 pub struct Dock {
     pub window: Rc<Window>,
     surface: Surface,
@@ -295,8 +346,9 @@ pub struct Dock {
     pub needs_paint: bool,
     /// A command produced while animating (the hovered note changed under a still pointer).
     pub pending: Option<DockCmd>,
-    /// Monitor origin and size (physical) and scale.
+    /// Monitor origin and size (physical) and scale, and its name (to find it again next run).
     monitor: (PhysicalPosition<i32>, PhysicalSize<u32>, f64),
+    monitor_name: Option<String>,
 }
 
 /// Text to draw: buffer, colour, position and clip.
@@ -322,9 +374,11 @@ impl Dock {
         ctx: &surface::Context,
         style: DockStyle,
         view: View,
+        at: Option<MonitorHandle>,
     ) -> Result<Dock, Box<dyn Error>> {
-        let mon = el.primary_monitor().or_else(|| el.available_monitors().next()).ok_or("no monitor")?;
+        let mon = at.or_else(|| el.primary_monitor()).or_else(|| el.available_monitors().next()).ok_or("no monitor")?;
         let monitor = (mon.position(), mon.size(), mon.scale_factor());
+        let monitor_name = mon.name();
         let attrs = Window::default_attributes()
             // macOS: a see-through window (our pixels carry the alpha).
             .with_transparent(cfg!(target_os = "macos"))
@@ -382,10 +436,16 @@ impl Dock {
             needs_paint: true,
             pending: None,
             monitor,
+            monitor_name,
         };
         dock.apply_geometry();
         dock.window.set_visible(true);
         Ok(dock)
+    }
+
+    /// The monitor the dock is on, to remember for the next run.
+    pub fn monitor_ref(&self) -> MonitorRef {
+        MonitorRef { name: self.monitor_name.clone(), position: self.monitor.0, size: self.monitor.1 }
     }
 
     /// Sets the dock up for a `--shots` picture: light or dark, open or tucked away, in `view`,
@@ -1259,6 +1319,7 @@ impl Dock {
             px >= p.x && px < p.x + s.width as i32 && py >= p.y && py < p.y + s.height as i32
         }) {
             self.monitor = (m.position(), m.size(), m.scale_factor());
+            self.monitor_name = m.name();
         }
         let (mp, ms, _) = self.monitor;
         let side = if px < mp.x + ms.width as i32 / 2 { Side::Left } else { Side::Right };
@@ -2349,5 +2410,41 @@ mod tests {
         for v in [View::Compact, View::Detailed, View::Icons] {
             assert_eq!(View::parse(v.name()), v);
         }
+    }
+
+    #[test]
+    fn monitor_bounds_round_trip() {
+        let m = MonitorRef {
+            name: Some(r"\\.\DISPLAY2".into()),
+            position: PhysicalPosition::new(1920, -200),
+            size: PhysicalSize::new(2560, 1440),
+        };
+        assert_eq!(parse_bounds(&m.bounds()), Some((1920, -200, 2560, 1440)));
+        assert_eq!(parse_bounds(" 100, 0 ,800,600 "), Some((100, 0, 800, 600)));
+        assert_eq!(parse_bounds("1,2,3"), None);
+        assert_eq!(parse_bounds("1,2,3,4,5"), None);
+        assert_eq!(parse_bounds("1,2,3,x"), None);
+    }
+
+    #[test]
+    fn saved_monitor_is_found_by_unique_name_else_bounds() {
+        let monitors = [
+            (Some("primary".to_string()), PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1080)),
+            (Some("second".to_string()), PhysicalPosition::new(-2560, 0), PhysicalSize::new(2560, 1440)),
+        ];
+        // The name wins even after the monitors were rearranged.
+        assert_eq!(monitor_index(&monitors, Some("second"), Some("0,0,1920,1080")), Some(1));
+        // A stale name falls back to the exact bounds.
+        assert_eq!(monitor_index(&monitors, Some("gone"), Some("-2560,0,2560,1440")), Some(1));
+        assert_eq!(monitor_index(&monitors, None, Some("-2560,0,2560,1440")), Some(1));
+        // Nothing matches: the dock takes the primary monitor.
+        assert_eq!(monitor_index(&monitors, Some("gone"), Some("0,0,800,600")), None);
+
+        // Identical names (macOS reports the model number) are told apart by their bounds.
+        let twins = [
+            (Some("Monitor #1234".to_string()), PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1080)),
+            (Some("Monitor #1234".to_string()), PhysicalPosition::new(1920, 0), PhysicalSize::new(1920, 1080)),
+        ];
+        assert_eq!(monitor_index(&twins, Some("Monitor #1234"), Some("1920,0,1920,1080")), Some(1));
     }
 }

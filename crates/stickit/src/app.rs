@@ -5,7 +5,7 @@
 
 use crate::config::{Config, GlobalAction};
 use crate::desktops::Desktops;
-use crate::dock::{Dock, DockCmd, DockItem, DockModel, View};
+use crate::dock::{Dock, DockCmd, DockItem, DockModel, MonitorRef, View};
 use crate::note::{title_of, Cmd, Note, Shared, DEFAULT_SIZE};
 use crate::store::{NoteRecord, Profile, Store, DEFAULT_LIST, DEFAULT_PROFILE};
 use crate::surface;
@@ -629,6 +629,10 @@ impl App {
             DockCmd::Moved { side, position } => {
                 self.store.set_setting("dock_side", if side == crate::config::Side::Left { "left" } else { "right" });
                 self.store.set_setting("dock_position", &format!("{position:.3}"));
+                if let Some(monitor) = self.dock.as_ref().map(Dock::monitor_ref) {
+                    self.store.set_setting("dock_monitor_name", monitor.name.as_deref().unwrap_or(""));
+                    self.store.set_setting("dock_monitor_bounds", &monitor.bounds());
+                }
             }
         }
     }
@@ -645,6 +649,15 @@ impl App {
             style.position = p.clamp(0.0, 1.0);
         }
         style
+    }
+
+    /// The monitor the dock was last on, as saved when it was dragged there. None (the primary
+    /// monitor) when it is unplugged or its name and bounds no longer match.
+    fn dock_monitor(&self, el: &ActiveEventLoop) -> Option<winit::monitor::MonitorHandle> {
+        let monitors: Vec<_> = el.available_monitors().collect();
+        let name = self.store.setting("dock_monitor_name");
+        let bounds = self.store.setting("dock_monitor_bounds");
+        MonitorRef::find(&monitors, name.as_deref(), bounds.as_deref())
     }
 
     /// Notes for the dock, most recently used first.
@@ -878,8 +891,10 @@ impl ApplicationHandler<UserEvent> for App {
         self.ctx = softbuffer::Context::new(el.owned_display_handle()).ok();
         if let Some(ctx) = &self.ctx {
             let view = View::parse(&self.store.setting("dock_view").unwrap_or_default());
-            self.dock =
-                Dock::open(el, ctx, self.dock_style(), view).map_err(|e| eprintln!("stickit: no dock: {e}")).ok();
+            let monitor = self.dock_monitor(el);
+            self.dock = Dock::open(el, ctx, self.dock_style(), view, monitor)
+                .map_err(|e| eprintln!("stickit: no dock: {e}"))
+                .ok();
         }
         self.reload_model();
         self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("stickit: no global hotkeys: {e}")).ok();
