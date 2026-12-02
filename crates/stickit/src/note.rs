@@ -2150,11 +2150,12 @@ impl Note {
                 }
                 "v" => {
                     if let Some(t) = shared.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
-                        // Pasting a link over a selection turns the selection into its text.
-                        let t = match self.doc.selected_text() {
-                            Some(sel) => crate::markdown::paste_link(sel, &t).unwrap_or(t),
-                            None => t,
-                        };
+                        // A link or plain path over a selection turns the selection into its text.
+                        let t = crate::markdown::paste_text(
+                            self.doc.selected_text(),
+                            t,
+                            shared.config.general.paste_paths_as_links,
+                        );
                         self.doc.insert(&t);
                         text_changed = true;
                     }
@@ -3583,7 +3584,7 @@ impl Note {
         (ls + info.indent <= off && off <= ls + at + 3).then_some((ls, le))
     }
 
-    /// The web or mail address of the link at byte `off`, if any.
+    /// The web, mail or file address of the link at byte `off`, if any.
     fn link_at(&self, off: usize) -> Option<&str> {
         let (ls, le) = self.doc.line_bounds(off);
         markdown::link_at(&self.doc.text[ls..le], off - ls)
@@ -3874,7 +3875,7 @@ impl Note {
                 let mod_open = if cfg!(target_os = "macos") { self.mods.super_key() } else { self.mods.control_key() };
                 if count == 1 && !shift && (mod_open || !self.raw_line_at(off)) {
                     if let Some(url) = self.link_at(off) {
-                        crate::input::open_url(url);
+                        crate::input::open_link(url, shared.config.general.file_manager);
                         return None;
                     }
                 }

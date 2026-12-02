@@ -229,15 +229,15 @@ pub fn is_callout(line: &str) -> bool {
     })
 }
 
-const URL_SCHEMES: [&str; 3] = ["https://", "http://", "mailto:"];
+const URL_SCHEMES: [&str; 4] = ["https://", "http://", "mailto:", "file://"];
 
-/// A web or mail address, the only kinds a note links to: files and scripts are not.
+/// A web, mail or file address, the kinds a note links to: scripts and other schemes are not.
 fn safe_url(u: &str) -> bool {
     URL_SCHEMES.iter().any(|p| u.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
 }
 
 /// The markdown link a paste over `selection` makes: `[selection](url)` when the clipboard
-/// holds one web or mail address. A selection that spans lines, or that contains brackets,
+/// holds one web, mail or file address. A selection that spans lines, or that contains brackets,
 /// cannot sit inside `[...]`, so it is pasted as-is instead.
 pub fn paste_link(selection: &str, clipboard: &str) -> Option<String> {
     let url = clipboard.trim();
@@ -250,8 +250,63 @@ pub fn paste_link(selection: &str, clipboard: &str) -> Option<String> {
     Some(format!("[{selection}]({url})"))
 }
 
-/// The web or mail address of the link at byte `col` of `line`: a `[text](url)` or a bare
-/// `https://…`. Anything else (files, scripts) is not a link to open.
+/// What a paste inserts: `clipboard` as a link when it is one, and, with `paths`, a plain
+/// file or folder path as its clickable `file://` address. Either way a selection becomes the
+/// link's text. With no selection, an address stays bare, which is already shown as a link.
+pub fn paste_text(selection: Option<&str>, clipboard: String, paths: bool) -> String {
+    let text = if paths { path_file_url(&clipboard).unwrap_or(clipboard) } else { clipboard };
+    match selection {
+        Some(sel) => paste_link(sel, &text).unwrap_or(text),
+        None => text,
+    }
+}
+
+/// The `file://` address for `text` when it is one plain file or folder path: a Windows drive
+/// path (`C:\a\b`, also with forward slashes or quoted by Explorer's "Copy as path"), a
+/// network share (`\\server\share`) or a Unix path (`/home/me/a`). Spaces and other unsafe
+/// characters are percent-encoded. Anything else is `None`, so pasting prose stays prose.
+pub fn path_file_url(text: &str) -> Option<String> {
+    let text = text.trim();
+    let path = text
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| text.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(text);
+    if path.is_empty() || path.contains(['\n', '\r']) || path.contains("://") {
+        return None;
+    }
+    let b = path.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    let share = path.starts_with(r"\\") || path.starts_with("//");
+    if !drive && !share && !path.starts_with('/') {
+        return None;
+    }
+    let url = if drive {
+        format!("file:///{}:{}", &path[..1], encode_path(&path[2..]))
+    } else if share {
+        format!("file://{}", encode_path(path.trim_start_matches(['/', '\\'])))
+    } else {
+        format!("file://{}", encode_path(path))
+    };
+    Some(url)
+}
+
+/// `path` with `\` as `/` and every byte outside a URL path's safe set percent-encoded. Encoding
+/// `(`, `)`, `#` and `?` also keeps a pasted link's Markdown delimiters intact.
+fn encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for &b in path.as_bytes() {
+        match b {
+            b'\\' => out.push('/'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The web, mail or file address of the link at byte `col` of `line`: a `[text](url)` or a
+/// bare `https://…` / `file://…`. Anything else (scripts, other schemes) is not a link to open.
 pub fn link_at(line: &str, col: usize) -> Option<&str> {
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -451,8 +506,11 @@ fn inline(text: &str, s: usize, e: usize, st: &mut [Flags]) {
                     }
                 }
             }
-            b'h' if (i == s || b[i - 1].is_ascii_whitespace() || b[i - 1] == b'(')
-                && (text[i..e].starts_with("https://") || text[i..e].starts_with("http://")) =>
+            b'h' | b'f'
+                if (i == s || b[i - 1].is_ascii_whitespace() || b[i - 1] == b'(')
+                    && (text[i..e].starts_with("https://")
+                        || text[i..e].starts_with("http://")
+                        || text[i..e].starts_with("file://")) =>
             {
                 let end = (i..e).find(|&j| b[j].is_ascii_whitespace()).unwrap_or(e);
                 mark(st, i..end, LINK);
@@ -494,11 +552,16 @@ mod tests {
         assert_eq!(found, [("late", "{red: "), ("ok", "{blue:")]);
         assert!(is_callout("> 💡 Tip"));
         assert!(!is_callout("> just a quote"));
-        let line = "see [docs](https://x.dev/a) or https://y.dev, not [f](file:///etc)";
+        let line = "see [docs](https://x.dev/a) or https://y.dev, and [f](file:///etc)";
         assert_eq!(link_at(line, 6), Some("https://x.dev/a"));
         assert_eq!(link_at(line, line.find("y.dev").unwrap()), Some("https://y.dev"));
-        assert_eq!(link_at(line, line.find("[f]").unwrap() + 1), None, "only web and mail links");
+        assert_eq!(link_at(line, line.find("[f]").unwrap() + 1), Some("file:///etc"), "file links");
         assert_eq!(link_at(line, 1), None);
+        let file = "clip at file:///C:/videos/a.mp4";
+        assert_eq!(link_at(file, file.find("file").unwrap()), Some("file:///C:/videos/a.mp4"));
+        assert!(style(file)[file.find("file").unwrap()] & LINK != 0, "a bare file link is styled");
+        let win = "open file:///C:\\path\\to\\file.mp4";
+        assert_eq!(link_at(win, win.find("C:").unwrap()), Some("file:///C:\\path\\to\\file.mp4"));
         // A to-do's box is not the start of a link, even with one later on the line.
         let todo = "- [ ] buy [milk](https://shop.dev)";
         assert_eq!(link_at(todo, todo.find("buy").unwrap()), None);
@@ -516,11 +579,59 @@ mod tests {
         );
         assert_eq!(paste_link("mail", "  mailto:a@b.c\n").as_deref(), Some("[mail](mailto:a@b.c)"), "trimmed");
         assert_eq!(paste_link("docs", "two words"), None, "not one address");
-        assert_eq!(paste_link("docs", "file:///etc"), None, "only web and mail links");
+        assert_eq!(paste_link("clip", "file:///C:/videos/a.mp4").as_deref(), Some("[clip](file:///C:/videos/a.mp4)"));
+        assert_eq!(paste_link("docs", "ftp://x.dev"), None, "only web, mail and file links");
         assert_eq!(paste_link("docs", "https://"), None, "an address needs a host");
         assert_eq!(paste_link("two\nlines", "https://x.dev"), None, "a label cannot span lines");
         assert_eq!(paste_link("a [b]", "https://x.dev"), None, "brackets break the label");
         assert_eq!(paste_link("", "https://x.dev"), None, "nothing selected");
+    }
+
+    #[test]
+    fn plain_paths_become_file_links() {
+        assert_eq!(
+            path_file_url(r"C:\path\to\file.mp4").as_deref(),
+            Some("file:///C:/path/to/file.mp4"),
+            "a Windows drive path"
+        );
+        assert_eq!(path_file_url("C:/path/to/folder").as_deref(), Some("file:///C:/path/to/folder"));
+        assert_eq!(
+            path_file_url("\"C:\\path\\to\\file.mp4\"").as_deref(),
+            Some("file:///C:/path/to/file.mp4"),
+            "Explorer's Copy as path quotes it"
+        );
+        assert_eq!(
+            path_file_url(r"\\server\share\a b.mp4").as_deref(),
+            Some("file://server/share/a%20b.mp4"),
+            "a network share, with its space encoded"
+        );
+        assert_eq!(path_file_url("/home/me/a b.md").as_deref(), Some("file:///home/me/a%20b.md"));
+        assert_eq!(
+            path_file_url(r"C:\a\#b?.mp4").as_deref(),
+            Some("file:///C:/a/%23b%3F.mp4"),
+            "URL syntax in a name is encoded"
+        );
+        assert_eq!(path_file_url("not a path"), None);
+        assert_eq!(path_file_url("C:relative"), None, "a drive path needs its separator");
+        assert_eq!(path_file_url("https://x.dev/a"), None);
+        assert_eq!(path_file_url("   "), None);
+    }
+
+    #[test]
+    fn pasting_paths_respects_selection_and_setting() {
+        assert_eq!(paste_text(None, r"C:\a\b.mp4".into(), true), "file:///C:/a/b.mp4");
+        assert_eq!(
+            paste_text(Some("the clip"), r"C:\a\b.mp4".into(), true),
+            "[the clip](file:///C:/a/b.mp4)",
+            "the selection becomes the link text, as with any other address"
+        );
+        assert_eq!(paste_text(None, r"C:\a\b.mp4".into(), false), r"C:\a\b.mp4", "turn the feature off");
+        assert_eq!(paste_text(Some("docs"), "https://x.dev".into(), true), "[docs](https://x.dev)");
+        assert_eq!(
+            paste_text(Some("a [b]"), r"C:\a\b.mp4".into(), true),
+            "file:///C:/a/b.mp4",
+            "a label with brackets cannot be a link, so the address is pasted"
+        );
     }
 
     #[test]

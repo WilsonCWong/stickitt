@@ -75,7 +75,11 @@ toggles, so it also undoes itself. It is all plain Markdown underneath: `==green
 background, `{red: overdue}` a text colour, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>
 highlights the selection. Click a link to open it (<kbd>Ctrl</kbd>+click or <kbd>⌘</kbd>+click also
 opens it, including while the raw Markdown is shown for editing). Pasting a link over a
-selection makes it a link: `[selection](link)`.
+selection makes it a link: `[selection](link)`. Links to files and folders work too, as
+`file:///C:/path/to/file` (the Windows backslash form is accepted as well). Pasting a plain
+path makes it a link automatically (`paste_paths_as_links`, on by default). A folder link opens
+in File Explorer, or in OneCommander when `file_manager` says `onecommander`; a file link
+opens in its default app.
 
 A quote that starts with an emoji is a callout, a soft box like Notion's: `> 💡 Ship on Friday`
 (or **Callout** in the `/` menu).
@@ -290,6 +294,8 @@ width         = 220
 | `tray_icon` | `true` | Icon in the notification area (menu bar) with a quick menu |
 | `hide_taskbar` | `false` | Windows: keep notes out of the taskbar; they then show on every virtual desktop |
 | `confirm_delete` | `true` | "Delete note" asks for a second click |
+| `paste_paths_as_links` | `true` | Pasting a file or folder path makes a link to it |
+| `file_manager` | `default` | Windows: app folder links open in: `default` (File Explorer) or `onecommander` |
 | `trash_days` | `30` | Days a deleted note stays in the trash |
 | `undo_seconds` | `6` | How long the "Note deleted · Undo" toast stays |
 

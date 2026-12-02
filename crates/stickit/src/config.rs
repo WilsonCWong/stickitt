@@ -307,6 +307,15 @@ fn list<T>(value: &str, max: usize, parse: impl Fn(&str) -> Option<T>) -> Option
     items.filter(|v| !v.is_empty() && v.len() <= max)
 }
 
+/// Which app a folder link (`file://` to a folder) opens in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileManager {
+    /// The system's file manager (File Explorer on Windows).
+    Default,
+    /// OneCommander, if it is installed (Windows).
+    OneCommander,
+}
+
 /// App-wide behaviour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneralSettings {
@@ -317,6 +326,10 @@ pub struct GeneralSettings {
     pub hide_taskbar: bool,
     /// "Delete note" in a note's menu needs a second click.
     pub confirm_delete: bool,
+    /// Pasting a plain file or folder path turns it into a link to it.
+    pub paste_paths_as_links: bool,
+    /// Windows: the app folder links open in.
+    pub file_manager: FileManager,
     /// Days a deleted note stays in the trash.
     pub trash_days: f32,
     /// Seconds the "Note deleted · Undo" toast stays up.
@@ -331,6 +344,8 @@ impl Default for GeneralSettings {
             tray_icon: true,
             hide_taskbar: false,
             confirm_delete: true,
+            paste_paths_as_links: true,
+            file_manager: FileManager::Default,
             trash_days: 30.0,
             undo_seconds: 6.0,
             theme: crate::theme::Appearance::Auto,
@@ -820,6 +835,28 @@ const SETTINGS: &[Setting] = &[
         get: |c| c.general.confirm_delete.to_string(),
         set: |c, v| c.general.confirm_delete = flag(v).unwrap_or(c.general.confirm_delete),
     },
+    Setting {
+        section: "general",
+        key: "paste_paths_as_links",
+        doc: "pasting a file or folder path makes a link to it",
+        get: |c| c.general.paste_paths_as_links.to_string(),
+        set: |c, v| c.general.paste_paths_as_links = flag(v).unwrap_or(c.general.paste_paths_as_links),
+    },
+    Setting {
+        section: "general",
+        key: "file_manager",
+        doc: "Windows: app that folder links open in: default or onecommander",
+        get: |c| match c.general.file_manager {
+            FileManager::Default => "default",
+            FileManager::OneCommander => "onecommander",
+        }
+        .into(),
+        set: |c, v| match v.trim().to_ascii_lowercase().as_str() {
+            "default" => c.general.file_manager = FileManager::Default,
+            "onecommander" | "one_commander" | "oc" => c.general.file_manager = FileManager::OneCommander,
+            _ => {}
+        },
+    },
     num_setting!("general", "trash_days", 1.0, 3650.0, general.trash_days, "days a deleted note stays in the trash"),
     num_setting!(
         "general",
@@ -1252,12 +1289,26 @@ mod tests {
     #[test]
     fn numbers_are_clamped_and_flags_parsed() {
         let cfg = Config::parse(
-            "[notes.compact]\nheight = 5000\n[general]\nundo_seconds = 0\ntray_icon = off\nhide_taskbar = on\n",
+            "[notes.compact]\nheight = 5000\n[general]\nundo_seconds = 0\ntray_icon = off\nhide_taskbar = on\n\
+             paste_paths_as_links = off\n",
         );
         assert_eq!(cfg.notes.compact.height, 80.0);
         assert_eq!(cfg.general.undo_seconds, 2.0);
         assert!(!cfg.general.tray_icon);
         assert!(cfg.general.hide_taskbar);
+        assert!(Config::defaults().general.paste_paths_as_links, "on by default");
+        assert!(!cfg.general.paste_paths_as_links);
+        assert!(!Config::parse(&cfg.render()).general.paste_paths_as_links, "survives a rewrite");
+    }
+
+    #[test]
+    fn file_manager_setting() {
+        assert_eq!(Config::parse("").general.file_manager, FileManager::Default, "the system's file manager");
+        let cfg = Config::parse("[general]\nfile_manager = OneCommander\n");
+        assert_eq!(cfg.general.file_manager, FileManager::OneCommander);
+        assert_eq!(Config::parse(&cfg.render()).general.file_manager, FileManager::OneCommander, "survives a rewrite");
+        // Unknown names keep the default.
+        assert_eq!(Config::parse("[general]\nfile_manager = dolphin\n").general.file_manager, FileManager::Default);
     }
 
     #[test]

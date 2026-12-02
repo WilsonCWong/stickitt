@@ -199,13 +199,180 @@ pub fn show_cursor(icon: winit::window::CursorIcon) {
     }
 }
 
-/// Opens a web or mail link in the default browser or mail app (callers pass only `http(s)://`
-/// and `mailto:` addresses).
-pub fn open_url(url: &str) {
+/// Opens a note's link: a web or mail address in the browser or mail app, a `file://` address
+/// in the file's default app (a folder opens in the file manager chosen under `[general]`).
+pub fn open_link(url: &str, file_manager: crate::config::FileManager) {
+    if let Some(path) = file_url_path(url) {
+        open_path(&path, file_manager);
+        return;
+    }
     #[cfg(windows)]
     let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(url).spawn();
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+/// The local path a `file://` address names, as the OS writes it: `file:///C:/a` is `C:\a` on
+/// Windows and `/a` on Unix. Both slash kinds work, so a pasted `file:///C:\a\b` opens too.
+/// `file://server/share` names a network share. Anything else (or an empty path) is `None`.
+fn file_url_path(url: &str) -> Option<std::path::PathBuf> {
+    let rest = percent_decode(url.strip_prefix("file://")?);
+    if rest.is_empty() {
+        return None;
+    }
+    // `file://server/share` has no leading slash and no drive letter.
+    if !rest.starts_with('/') && !is_drive(&rest) {
+        #[cfg(windows)]
+        let path = format!("\\\\{}", rest.replace('/', "\\"));
+        #[cfg(not(windows))]
+        let path = format!("//{rest}");
+        return Some(path.into());
+    }
+    #[cfg(windows)]
+    let path = {
+        // `file:///C:/a` keeps the slash that precedes the drive.
+        let local = rest.strip_prefix('/').filter(|p| is_drive(p)).unwrap_or(&rest);
+        local.replace('/', "\\")
+    };
+    #[cfg(not(windows))]
+    let path = rest;
+    (!path.is_empty()).then(|| path.into())
+}
+
+fn is_drive(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// `%20` and the like back into bytes; a malformed escape is left as written.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                out.push(hi << 4 | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_value(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn open_path(path: &std::path::Path, file_manager: crate::config::FileManager) {
+    #[cfg(windows)]
+    if file_manager == crate::config::FileManager::OneCommander && path.is_dir() && open_in_onecommander(path) {
+        return;
+    }
+    #[cfg(not(windows))]
+    let _ = file_manager;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let (verb, file) = (wide("open".as_ref()), wide(path.as_os_str()));
+        unsafe {
+            ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+/// Opens a folder in OneCommander: the copy its installer puts in Program Files or the per-user
+/// programs folder, else one on PATH (the Store version's alias). False when none started.
+#[cfg(windows)]
+fn open_in_onecommander(path: &std::path::Path) -> bool {
+    let mut candidates = Vec::with_capacity(3);
+    let mut add = |dir: std::ffi::OsString, under_programs: bool| {
+        let mut exe = std::path::PathBuf::from(dir);
+        if under_programs {
+            exe.push("Programs");
+        }
+        exe.push("OneCommander");
+        exe.push("OneCommander.exe");
+        candidates.push(exe);
+    };
+    if let Some(dir) = std::env::var_os("ProgramFiles") {
+        add(dir, false);
+    }
+    if let Some(dir) = std::env::var_os("ProgramFiles(x86)") {
+        add(dir, false);
+    }
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        add(dir, true);
+    }
+    let known = candidates.into_iter().find(|exe| exe.is_file());
+    match known {
+        Some(exe) => std::process::Command::new(exe).arg(path).spawn().is_ok(),
+        None => std::process::Command::new("OneCommander.exe").arg(path).spawn().is_ok(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_urls_become_paths() {
+        assert_eq!(file_url_path("https://x.dev/a"), None);
+        assert_eq!(file_url_path("file://"), None, "no path");
+        assert_eq!(
+            file_url_path("file:///home/me/a%20b.txt").as_deref(),
+            Some(std::path::Path::new(if cfg!(windows) { "\\home\\me\\a b.txt" } else { "/home/me/a b.txt" }))
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                file_url_path("file:///C:/path/to/folder").as_deref(),
+                Some(std::path::Path::new("C:\\path\\to\\folder"))
+            );
+            assert_eq!(
+                file_url_path("file:///C:\\path\\to\\file.mp4").as_deref(),
+                Some(std::path::Path::new("C:\\path\\to\\file.mp4"))
+            );
+            assert_eq!(
+                file_url_path("file://server/share").as_deref(),
+                Some(std::path::Path::new("\\\\server\\share"))
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                file_url_path("file:///home/me/folder").as_deref(),
+                Some(std::path::Path::new("/home/me/folder"))
+            );
+            assert_eq!(
+                file_url_path("file:///C:/path/to/folder").as_deref(),
+                Some(std::path::Path::new("/C:/path/to/folder"))
+            );
+            assert_eq!(file_url_path("file://server/share").as_deref(), Some(std::path::Path::new("//server/share")));
+        }
+    }
+
+    #[test]
+    fn percent_escapes_decode() {
+        assert_eq!(percent_decode("a%20b%2Fc"), "a b/c");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
 }

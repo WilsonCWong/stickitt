@@ -976,8 +976,7 @@ impl ApplicationHandler<UserEvent> for App {
         if matches!(event, WindowEvent::Focused(true)) {
             // What the note menu offers under "Move to desktop" (nothing when notes show on
             // every desktop), and where the note is now.
-            note.desktop_list =
-                if self.shared.config.per_desktop_notes() { self.desktops.list() } else { Vec::new() };
+            note.desktop_list = if self.shared.config.per_desktop_notes() { self.desktops.list() } else { Vec::new() };
             if let Some(d) = self.desktops.of(&note.window) {
                 note.desktop = Some(d);
             }
