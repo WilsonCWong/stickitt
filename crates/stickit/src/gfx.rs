@@ -312,6 +312,41 @@ pub fn span_rects(buffer: &Buffer, a: Cursor, b: Cursor) -> Vec<(f32, f32, f32, 
         .collect()
 }
 
+/// Draws `src` (premultiplied B,G,R,A, already scaled to its on-screen size) at `x`,`y`,
+/// source-over, clipped to `clip` and the buffer. Pixels outside are skipped, so a partially
+/// scrolled image never paints over the tab strip.
+pub fn blit_image(data: &mut [u8], stride: u32, clip: Clip, src: &tiny_skia::Pixmap, x: i32, y: i32) {
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let rows = (data.len() / 4 / stride.max(1) as usize) as i32;
+    let x0 = x.max(clip.x0).max(0);
+    let y0 = y.max(clip.y0).max(0);
+    let x1 = (x + sw).min(clip.x1).min(stride as i32);
+    let y1 = (y + sh).min(clip.y1).min(rows);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let src_data = src.data();
+    for py in y0..y1 {
+        let srow = (py - y) as usize * sw as usize;
+        let drow = py as usize * stride as usize;
+        for px in x0..x1 {
+            let si = (srow + (px - x) as usize) * 4;
+            let s = &src_data[si..si + 4];
+            let di = (drow + px as usize) * 4;
+            let sa = s[3] as u32;
+            if sa == 255 {
+                data[di..di + 4].copy_from_slice(s);
+            } else if sa > 0 {
+                let inv = 255 - sa;
+                for c in 0..3 {
+                    data[di + c] = (s[c] as u32 + (data[di + c] as u32 * inv + 127) / 255) as u8;
+                }
+                data[di + 3] = (sa + (data[di + 3] as u32 * inv + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
 /// Source-over blend of a straight-alpha colour into the premultiplied BGRA buffer.
 #[allow(clippy::too_many_arguments)]
 pub fn blend_rect(data: &mut [u8], stride: u32, clip: Clip, x: i32, y: i32, w: u32, h: u32, color: Color) {

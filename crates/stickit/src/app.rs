@@ -90,6 +90,8 @@ pub enum UserEvent {
     TrayClick,
     /// Stick-itt was launched again while running.
     Relaunched,
+    /// A background image finished fetching or decoding.
+    Images,
 }
 
 pub struct App {
@@ -993,6 +995,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Relaunched => {
                 self.show_notes();
                 self.open_dock();
+            }
+            UserEvent::Images => {
+                for note in self.notes.values_mut() {
+                    note.images_loaded();
+                }
             }
         }
     }

@@ -17,8 +17,8 @@ https://github.com/user-attachments/assets/bf5d8cbe-f5dd-40eb-b00d-9b7fa28c3267
 
 ## Features
 
-- **Markdown notes** with live preview: headings, to-dos, lists, quotes, code and links. Type
-  `/` for blocks and `:fire:` for emoji.
+- **Markdown notes** with live preview: headings, to-dos, lists, quotes, code, links and images.
+  Type `/` for blocks and `:fire:` for emoji.
 - **Tabs** in every note: add one with **+** under the top bar, close one with its ×, and scroll
   the wheel over the bar when the titles overflow.
 - **Edge dock**: a slim tab on the screen edge that slides out every note, with search, lists
@@ -90,6 +90,22 @@ path makes it a link automatically (`paste_paths_as_links`, on by default). A fo
 in File Explorer, or in OneCommander when `file_manager` says `onecommander`; a file link
 opens in its default app.
 
+Embed a picture with the usual Markdown image syntax, on a line of its own:
+
+```
+![Sunset](https://placehold.co/600x400/EEE/31343C)
+![Photo](file:///C:/Users/me/Pictures/Example.png)
+```
+
+Remote `http(s)` images and local `file://` paths both work, and spaces in a Windows path can
+stay unencoded. PNG, JPEG, GIF, BMP, WebP and SVG are supported, including the SVG that
+`placehold.co` serves by default. A picture scales down to the note's width with its aspect
+ratio intact; at 100% zoom a small picture keeps its size, and several on one line sit
+side by side. The
+alt text is used for the tab and dock title. While an image loads its space shows a soft
+placeholder, and one that fails shows a crossed-out picture. Click the line to edit its
+Markdown; ordinary `[text](url)` links in the same note still open as before.
+
 A quote that starts with an emoji is a callout, a soft box like Notion's: `> 💡 Ship on Friday`
 (or **Callout** in the `/` menu).
 
@@ -118,14 +134,14 @@ Write tables in the usual Markdown way, or pick **Table** from the `/` menu.
 Hover a note to show its controls along the top, or set `always_show_controls = true` in
 `[notes]` to keep them visible:
 
-| Control | What it does |
-|---|---|
-| Icon | Pick an emoji for the note (it shows in the dock and in compact view). |
-| Reminder chip | When the reminder is due; click it to change it, × to clear it. |
-| Colour dot | 22 colours plus a custom hue strip. New notes take a different colour each time. |
-| Window | Normal, always on top, or on the desktop behind your windows. |
-| ⋯ | Move the note to another list or another virtual desktop, switch to compact view, or delete it. |
-| × | Hide the note. It stays in the dock; click it there to bring it back. |
+| Control       | What it does                                                                                    |
+| ------------- | ----------------------------------------------------------------------------------------------- |
+| Icon          | Pick an emoji for the note (it shows in the dock and in compact view).                          |
+| Reminder chip | When the reminder is due; click it to change it, × to clear it.                                 |
+| Colour dot    | 22 colours plus a custom hue strip. New notes take a different colour each time.                |
+| Window        | Normal, always on top, or on the desktop behind your windows.                                   |
+| ⋯             | Move the note to another list or another virtual desktop, switch to compact view, or delete it. |
+| ×             | Hide the note. It stays in the dock; click it there to bring it back.                           |
 
 <table>
   <tr>
@@ -249,19 +265,19 @@ sends Stick-itt to the tray rather than quitting.
 
 ### Shortcuts
 
-| Anywhere | | In a note | |
-|---|---|---|---|
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> | New note | <kbd>Ctrl</kbd>+<kbd>N</kbd> | New note |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> | Clipboard to note | <kbd>Ctrl</kbd>+<kbd>R</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> | Set / clear reminder |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Open the dock | <kbd>Ctrl</kbd>+<kbd>T</kbd> | Next window mode |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>H</kbd> | Hide / show notes | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> | Compact view |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> | Next profile | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | Note menu |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>,</kbd> | Settings | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / <kbd>C</kbd> | Pick / next colour |
-| | | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> | Pick an icon |
-| | | <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>I</kbd> <kbd>E</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd> | Bold, italic, code, strikethrough |
-| | | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | Highlight |
-| | | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Tick a to-do |
-| | | <kbd>Ctrl</kbd>+<kbd>W</kbd> / <kbd>Ctrl</kbd>+<kbd>D</kbd> | Hide / delete |
+| Anywhere                                    |                   | In a note                                                                                             |                                   |
+| ------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------- |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> | New note          | <kbd>Ctrl</kbd>+<kbd>N</kbd>                                                                          | New note                          |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> | Clipboard to note | <kbd>Ctrl</kbd>+<kbd>R</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>                          | Set / clear reminder              |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Open the dock     | <kbd>Ctrl</kbd>+<kbd>T</kbd>                                                                          | Next window mode                  |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>H</kbd> | Hide / show notes | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>                                                         | Compact view                      |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> | Next profile      | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>                                                         | Note menu                         |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>,</kbd> | Settings          | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / <kbd>C</kbd>                                          | Pick / next colour                |
+|                                             |                   | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd>                                                         | Pick an icon                      |
+|                                             |                   | <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>I</kbd> <kbd>E</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd> | Bold, italic, code, strikethrough |
+|                                             |                   | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>                                                         | Highlight                         |
+|                                             |                   | <kbd>Ctrl</kbd>+<kbd>Enter</kbd>                                                                      | Tick a to-do                      |
+|                                             |                   | <kbd>Ctrl</kbd>+<kbd>W</kbd> / <kbd>Ctrl</kbd>+<kbd>D</kbd>                                           | Hide / delete                     |
 
 Every shortcut can be changed or turned off in the settings file.
 
@@ -269,10 +285,10 @@ Every shortcut can be changed or turned off in the settings file.
 
 Everything is in `stickit.ini`, created on first launch next to your notes:
 
-| | Location |
-|---|---|
-| Windows | `%APPDATA%\Stick-itt\` |
-| macOS | `~/Library/Application Support/Stick-itt/` |
+|         | Location                                   |
+| ------- | ------------------------------------------ |
+| Windows | `%APPDATA%\Stick-itt\`                     |
+| macOS   | `~/Library/Application Support/Stick-itt/` |
 
 Open it with **Settings…** in the dock or tray menu, or
 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>,</kbd>. Every option is listed with a comment, and saved
@@ -298,40 +314,40 @@ width         = 220
 <details>
 <summary><b>[general]</b>: the app</summary>
 
-| Key | Default | |
-|---|---|---|
-| `theme` | `auto` | `auto` follows the system's light or dark mode; `light` or `dark` picks one |
-| `tray_icon` | `true` | Icon in the notification area (menu bar) with a quick menu |
-| `hide_taskbar` | `false` | Windows: keep notes out of the taskbar; they then show on every virtual desktop |
-| `confirm_delete` | `true` | "Delete note" asks for a second click |
-| `paste_paths_as_links` | `true` | Pasting a file or folder path makes a link to it |
-| `file_manager` | `default` | Windows: app folder links open in: `default` (File Explorer) or `onecommander` |
-| `trash_days` | `30` | Days a deleted note stays in the trash |
-| `undo_seconds` | `6` | How long the undo toast stays |
+| Key                    | Default   |                                                                                 |
+| ---------------------- | --------- | ------------------------------------------------------------------------------- |
+| `theme`                | `auto`    | `auto` follows the system's light or dark mode; `light` or `dark` picks one     |
+| `tray_icon`            | `true`    | Icon in the notification area (menu bar) with a quick menu                      |
+| `hide_taskbar`         | `false`   | Windows: keep notes out of the taskbar; they then show on every virtual desktop |
+| `confirm_delete`       | `true`    | "Delete note" asks for a second click                                           |
+| `paste_paths_as_links` | `true`    | Pasting a file or folder path makes a link to it                                |
+| `file_manager`         | `default` | Windows: app folder links open in: `default` (File Explorer) or `onecommander`  |
+| `trash_days`           | `30`      | Days a deleted note stays in the trash                                          |
+| `undo_seconds`         | `6`       | How long the undo toast stays                                                   |
 
 </details>
 
 <details>
 <summary><b>[notes]</b>: how notes look</summary>
 
-| Key | Default | |
-|---|---|---|
-| `default_color` | `cycle` | Colour of new notes: `cycle`, `random`, a name (`lavender`, `cobalt`, `yellow`…) or a hue `0`–`359` |
-| `font_size` | `14.5` | |
-| `line_height` | `1.5` | Multiple of the font size |
-| `icon_position` | `bar` | `bar`: small, in the top strip; `page`: large, above the text |
-| `icon_size` | `18` | |
-| `top_bar` | `38` | Height of the top strip (icon, reminder, controls) |
-| `always_show_controls` | `false` | Keep the icon, reminder and controls along the top visible when not hovered |
-| `gap` | `2` | Space between the top strip and the text |
-| `padding` / `bottom_padding` | `20` / `16` | Space around the text |
-| `radius` | `18` | Corner radius |
-| `shadow` | `1` | `0` none, `2` strong |
-| `cover` | `1` | The colour fading in from the top: `0` plain, `1` full |
-| `opacity` | `1` | How see-through every note is, `0.05`–`1` |
-| `appear_scale` | `0.97` | Size a note grows from as it appears; `1` fades only |
-| `table_buttons` | `false` | **+** buttons on a table's edges to add a row or a column |
-| `tab_undo` | `true` | Show the "Tab closed · Undo" toast when you close a tab |
+| Key                          | Default     |                                                                                                     |
+| ---------------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
+| `default_color`              | `cycle`     | Colour of new notes: `cycle`, `random`, a name (`lavender`, `cobalt`, `yellow`…) or a hue `0`–`359` |
+| `font_size`                  | `14.5`      |                                                                                                     |
+| `line_height`                | `1.5`       | Multiple of the font size                                                                           |
+| `icon_position`              | `bar`       | `bar`: small, in the top strip; `page`: large, above the text                                       |
+| `icon_size`                  | `18`        |                                                                                                     |
+| `top_bar`                    | `38`        | Height of the top strip (icon, reminder, controls)                                                  |
+| `always_show_controls`       | `false`     | Keep the icon, reminder and controls along the top visible when not hovered                         |
+| `gap`                        | `2`         | Space between the top strip and the text                                                            |
+| `padding` / `bottom_padding` | `20` / `16` | Space around the text                                                                               |
+| `radius`                     | `18`        | Corner radius                                                                                       |
+| `shadow`                     | `1`         | `0` none, `2` strong                                                                                |
+| `cover`                      | `1`         | The colour fading in from the top: `0` plain, `1` full                                              |
+| `opacity`                    | `1`         | How see-through every note is, `0.05`–`1`                                                           |
+| `appear_scale`               | `0.97`      | Size a note grows from as it appears; `1` fades only                                                |
+| `table_buttons`              | `false`     | **+** buttons on a table's edges to add a row or a column                                           |
+| `tab_undo`                   | `true`      | Show the "Tab closed · Undo" toast when you close a tab                                             |
 
 Colour names: Yellow, Pink, Blue, Green, Purple, Gray, Orange, Red, Brown, Teal, Sky, Indigo,
 Violet, Rose, Amber, Lime, Mint, Slate, Cobalt, Grape, Aqua, Lavender.
@@ -341,16 +357,16 @@ Violet, Rose, Amber, Lime, Mint, Slate, Cobalt, Grape, Aqua, Lavender.
 <details>
 <summary><b>[notes.compact]</b>: compact view</summary>
 
-| Key | Default | |
-|---|---|---|
-| `height` | `36` | Height of the one-line note |
-| `min_width` / `max_width` | `120` / `240` | Longer titles end in … |
-| `font_size` / `icon_size` | `13.5` / `15` | |
-| `padding` | `12` | Space at either end |
-| `radius` | `12` | Corner radius (capped at a full pill) |
-| `tint` | `0.55` | How much of the note's colour shows; `0` plain |
-| `show_progress` | `true` | Show `2/5` for notes with to-dos |
-| `collapse_on_blur` | `true` | An opened compact note folds back when you click elsewhere |
+| Key                       | Default       |                                                            |
+| ------------------------- | ------------- | ---------------------------------------------------------- |
+| `height`                  | `36`          | Height of the one-line note                                |
+| `min_width` / `max_width` | `120` / `240` | Longer titles end in …                                     |
+| `font_size` / `icon_size` | `13.5` / `15` |                                                            |
+| `padding`                 | `12`          | Space at either end                                        |
+| `radius`                  | `12`          | Corner radius (capped at a full pill)                      |
+| `tint`                    | `0.55`        | How much of the note's colour shows; `0` plain             |
+| `show_progress`           | `true`        | Show `2/5` for notes with to-dos                           |
+| `collapse_on_blur`        | `true`        | An opened compact note folds back when you click elsewhere |
 
 </details>
 
@@ -360,54 +376,54 @@ Violet, Rose, Amber, Lime, Mint, Slate, Cobalt, Grape, Aqua, Lavender.
 A faded note comes back to full strength as soon as you point at it. Notes you are typing in,
 notes with a menu open and ringing reminders never fade.
 
-| Key | Default | |
-|---|---|---|
-| `enabled` | `false` | Turn fading on |
-| `after` | `30` | Seconds without focus or the pointer before a note fades |
-| `opacity` | `0.35` | How visible a faded note stays, `0.05`–`1` (scaled by `[notes] opacity`) |
-| `which` | `on_top` | `on_top`: only always-on-top notes; `all`: every note |
-| `compact` | `true` | Compact (one-line) notes fade too |
+| Key       | Default  |                                                                          |
+| --------- | -------- | ------------------------------------------------------------------------ |
+| `enabled` | `false`  | Turn fading on                                                           |
+| `after`   | `30`     | Seconds without focus or the pointer before a note fades                 |
+| `opacity` | `0.35`   | How visible a faded note stays, `0.05`–`1` (scaled by `[notes] opacity`) |
+| `which`   | `on_top` | `on_top`: only always-on-top notes; `all`: every note                    |
+| `compact` | `true`   | Compact (one-line) notes fade too                                        |
 
 </details>
 
 <details>
 <summary><b>[dock]</b>, <b>[dock.list]</b>, <b>[dock.icons]</b>, <b>[dock.tab]</b>: the dock</summary>
 
-| Key | Default | |
-|---|---|---|
-| `[dock]` `side` | `right` | `left` or `right` (dragging the dock sets it too) |
-| `position` | `0.5` | Along the edge: `0` top, `1` bottom (dragging the tab sets it too) |
-| `open_delay_ms` | `250` | How long the pointer rests on the edge before the dock opens |
-| `edge_gap` | `10` | Distance from the screen edge |
-| `[dock.list]` `width` | `264` | Card width (also <kbd>Ctrl</kbd>+scroll) |
-| `card_gap` / `row_padding` | `3` / `6` | Spacing between and inside cards |
-| `font_size` / `icon_size` | `13.5` / `16` | |
-| `radius` | `16` | Card corner radius |
-| `opacity` | `0.96` | `0.5`–`1` |
-| `hover_push` | `26` | How far a hovered card slides out; `0` off |
-| `list_headers` | `pill` | How lists are labelled when the dock shows more than one: `pill` (a small floating label), `card` (a note-sized card that slides out like the notes), `caption` (quiet text), `line` (the name and a thin rule) or `none` |
-| `[dock.icons]` `tile_size` | `30` | Tile size (also <kbd>Ctrl</kbd>+scroll) |
-| `tile_padding` / `tile_gap` | `10` / `8` | Spacing around and between tiles |
-| `magnify` | `1.6` | Magnification under the pointer; `1` off |
-| `[dock.tab]` `tab_color` | `auto` | `auto` follows light/dark, or a colour like `#4F8EF7` |
-| `tab_width` / `tab_height` | `4` / `52` | |
-| `tab_opacity` | `0.75` | `0` hides the tab |
-| `trigger_width` / `trigger_height` | `3` / `140` | The edge strip that opens the dock |
+| Key                                | Default       |                                                                                                                                                                                                                           |
+| ---------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `[dock]` `side`                    | `right`       | `left` or `right` (dragging the dock sets it too)                                                                                                                                                                         |
+| `position`                         | `0.5`         | Along the edge: `0` top, `1` bottom (dragging the tab sets it too)                                                                                                                                                        |
+| `open_delay_ms`                    | `250`         | How long the pointer rests on the edge before the dock opens                                                                                                                                                              |
+| `edge_gap`                         | `10`          | Distance from the screen edge                                                                                                                                                                                             |
+| `[dock.list]` `width`              | `264`         | Card width (also <kbd>Ctrl</kbd>+scroll)                                                                                                                                                                                  |
+| `card_gap` / `row_padding`         | `3` / `6`     | Spacing between and inside cards                                                                                                                                                                                          |
+| `font_size` / `icon_size`          | `13.5` / `16` |                                                                                                                                                                                                                           |
+| `radius`                           | `16`          | Card corner radius                                                                                                                                                                                                        |
+| `opacity`                          | `0.96`        | `0.5`–`1`                                                                                                                                                                                                                 |
+| `hover_push`                       | `26`          | How far a hovered card slides out; `0` off                                                                                                                                                                                |
+| `list_headers`                     | `pill`        | How lists are labelled when the dock shows more than one: `pill` (a small floating label), `card` (a note-sized card that slides out like the notes), `caption` (quiet text), `line` (the name and a thin rule) or `none` |
+| `[dock.icons]` `tile_size`         | `30`          | Tile size (also <kbd>Ctrl</kbd>+scroll)                                                                                                                                                                                   |
+| `tile_padding` / `tile_gap`        | `10` / `8`    | Spacing around and between tiles                                                                                                                                                                                          |
+| `magnify`                          | `1.6`         | Magnification under the pointer; `1` off                                                                                                                                                                                  |
+| `[dock.tab]` `tab_color`           | `auto`        | `auto` follows light/dark, or a colour like `#4F8EF7`                                                                                                                                                                     |
+| `tab_width` / `tab_height`         | `4` / `52`    |                                                                                                                                                                                                                           |
+| `tab_opacity`                      | `0.75`        | `0` hides the tab                                                                                                                                                                                                         |
+| `trigger_width` / `trigger_height` | `3` / `140`   | The edge strip that opens the dock                                                                                                                                                                                        |
 
 </details>
 
 <details>
 <summary><b>[reminders]</b> and <b>[desktops]</b></summary>
 
-| Key | Default | |
-|---|---|---|
-| `[reminders]` `times` | `9am, 12pm, 3pm, 6pm, 9pm` | Times offered in the reminder menu (up to 6) |
-| `soon` | `20m, 1h, 3h` | The "in …" choices (up to 4) |
-| `minute_step` | `5` | Minutes the −/+ buttons move the time by (`1`–`60`) |
-| `sound` | `true` | A short sound when a reminder rings |
-| `[desktops]` `per_desktop` | `true` | Notes stay on their own desktop or Space; `false` shows them on all |
-| `dock_shows_other_desktops` | `false` | The dock also lists notes from other desktops; pick one to bring it here |
-| `profile_per_desktop` | `true` | Each desktop remembers its own profile |
+| Key                         | Default                    |                                                                          |
+| --------------------------- | -------------------------- | ------------------------------------------------------------------------ |
+| `[reminders]` `times`       | `9am, 12pm, 3pm, 6pm, 9pm` | Times offered in the reminder menu (up to 6)                             |
+| `soon`                      | `20m, 1h, 3h`              | The "in …" choices (up to 4)                                             |
+| `minute_step`               | `5`                        | Minutes the −/+ buttons move the time by (`1`–`60`)                      |
+| `sound`                     | `true`                     | A short sound when a reminder rings                                      |
+| `[desktops]` `per_desktop`  | `true`                     | Notes stay on their own desktop or Space; `false` shows them on all      |
+| `dock_shows_other_desktops` | `false`                    | The dock also lists notes from other desktops; pick one to bring it here |
+| `profile_per_desktop`       | `true`                     | Each desktop remembers its own profile                                   |
 
 </details>
 

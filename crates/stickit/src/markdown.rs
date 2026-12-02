@@ -220,6 +220,126 @@ pub fn text_colors(text: &str) -> Vec<Highlight> {
     out
 }
 
+/// An inline image, `![alt](url)`: its whole syntax, its alt text and its address.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ImageSpan<'a> {
+    pub start: usize,
+    pub end: usize,
+    pub alt: Range<usize>,
+    pub url: &'a str,
+}
+
+/// Every `![alt](url)` in `line`. The alt text may contain nested brackets; the address runs to
+/// the matching `)`, so Windows paths with spaces work. `\![` is literal text.
+pub fn images(line: &str) -> Vec<ImageSpan<'_>> {
+    let b = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i] == b'!' && b[i + 1] == b'[' && !escaped(b, i) {
+            if let Some(span) = image_at(line, i) {
+                i = span.end;
+                out.push(span);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn image_at(line: &str, at: usize) -> Option<ImageSpan<'_>> {
+    let b = line.as_bytes();
+    if b.get(at) != Some(&b'!') || b.get(at + 1) != Some(&b'[') {
+        return None;
+    }
+    let alt_start = at + 2;
+    let mut depth = 0usize;
+    let mut close = None;
+    let mut j = alt_start;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 1,
+            b'[' => depth += 1,
+            b']' if depth == 0 => {
+                close = Some(j);
+                break;
+            }
+            b']' => depth -= 1,
+            _ => {}
+        }
+        j += 1;
+    }
+    let close = close?;
+    if b.get(close + 1) != Some(&b'(') {
+        return None;
+    }
+    let url_start = close + 2;
+    let mut paren = 0usize;
+    let mut end = None;
+    let mut j = url_start;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 1,
+            b'(' => paren += 1,
+            b')' if paren == 0 => {
+                end = Some(j);
+                break;
+            }
+            b')' => paren -= 1,
+            _ => {}
+        }
+        j += 1;
+    }
+    let end = end?;
+    let url = line[url_start..end].trim();
+    if url.is_empty() {
+        return None;
+    }
+    Some(ImageSpan { start: at, end: end + 1, alt: alt_start..close, url })
+}
+
+fn escaped(b: &[u8], at: usize) -> bool {
+    let mut backslashes = 0;
+    let mut i = at;
+    while i > 0 && b[i - 1] == b'\\' {
+        backslashes += 1;
+        i -= 1;
+    }
+    backslashes % 2 == 1
+}
+
+/// Whether an image's address is one the app can load: a web or file address (not mailto).
+pub fn image_url_ok(url: &str) -> bool {
+    ["https://", "http://", "file://"].iter().any(|p| url.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
+}
+
+/// A line made only of images: the alt text to show in titles and summaries, or `None` when
+/// the line has anything else on it.
+pub fn image_line_text(line: &str) -> Option<String> {
+    let t = line.trim();
+    let spans = images(t);
+    if spans.is_empty() {
+        return None;
+    }
+    let mut at = 0;
+    let mut alts = Vec::new();
+    for span in &spans {
+        if !t[at..span.start].trim().is_empty() {
+            return None;
+        }
+        let alt = t[span.alt.clone()].trim();
+        if !alt.is_empty() {
+            alts.push(alt.to_string());
+        }
+        at = span.end;
+    }
+    if !t[at..].trim().is_empty() {
+        return None;
+    }
+    Some(if alts.is_empty() { "Image".to_string() } else { alts.join(" · ") })
+}
+
 /// A callout: a quote whose text starts with an emoji (`> 💡 Remember the demo`).
 pub fn is_callout(line: &str) -> bool {
     let rest = line.trim_start().strip_prefix('>').map(str::trim_start);
@@ -309,10 +429,19 @@ fn encode_path(path: &str) -> String {
 /// bare `https://…` / `file://…`. Anything else (scripts, other schemes) is not a link to open.
 pub fn link_at(line: &str, col: usize) -> Option<&str> {
     let bytes = line.as_bytes();
+    // An image's `[alt](url)` is not a link to open; clicking the picture edits the note.
+    let pictures = images(line);
+    if pictures.iter().any(|p| (p.start..p.end).contains(&col)) {
+        return None;
+    }
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] != b'[' {
             i += 1;
+            continue;
+        }
+        if let Some(picture) = pictures.iter().find(|p| p.alt.start == i) {
+            i = picture.end;
             continue;
         }
         // The `]` that closes this `[` (nested brackets in the text are allowed), which must
@@ -493,6 +622,15 @@ fn inline(text: &str, s: usize, e: usize, st: &mut [Flags]) {
                 i += dl;
                 continue;
             }
+            b'!' if i + 1 < e && b[i + 1] == b'[' => {
+                if let Some(span) = image_at(text, i).filter(|span| span.end <= e) {
+                    mark(st, i..i + 2, MARKER);
+                    mark(st, span.alt.end..span.end, MARKER);
+                    inline(text, span.alt.start, span.alt.end, st);
+                    i = span.end;
+                    continue;
+                }
+            }
             b'[' => {
                 if let Some(close) = find_byte(b, i + 1, e, b']') {
                     if close + 1 < e && b[close + 1] == b'(' {
@@ -568,6 +706,34 @@ mod tests {
         assert_eq!(link_at(todo, todo.find("milk").unwrap()), Some("https://shop.dev"));
         assert_eq!(link_at("[a [b] c](https://x.dev)", 2), Some("https://x.dev"), "nested text");
         assert_eq!(strip_marks("==green:Won== and {red: late}"), "Won and late");
+    }
+
+    #[test]
+    fn images_do_not_conflict_with_links() {
+        let line = "![shot](https://x.dev/a.png) then [docs](https://y.dev)";
+        let found = images(line);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].url, "https://x.dev/a.png");
+        assert_eq!(&line[found[0].alt.clone()], "shot");
+        assert_eq!(link_at(line, line.find("shot").unwrap()), None, "an image is not an openable link");
+        assert_eq!(link_at(line, found[0].end), None);
+        assert_eq!(link_at(line, line.find("docs").unwrap()), Some("https://y.dev"), "links still work");
+        let st = style(line);
+        assert_eq!(st[line.find("shot").unwrap()] & LINK, 0, "alt text is not link coloured");
+        assert_ne!(st[line.find('!').unwrap()] & MARKER, 0, "syntax is a dimmed marker");
+
+        let local = "![pic](file:///C:\\Users\\me\\Pictures\\Gatcha System.png)";
+        assert_eq!(images(local)[0].url, "file:///C:\\Users\\me\\Pictures\\Gatcha System.png");
+        assert_eq!(image_line_text(local).as_deref(), Some("pic"));
+        assert_eq!(image_line_text("![a](u.png) ![b](v.png)").as_deref(), Some("a · b"));
+        assert_eq!(image_line_text("see ![a](u.png)"), None);
+        assert_eq!(image_line_text("![a] (u.png)"), None, "no image without ](");
+        assert!(images("\\![a](u.png)").is_empty(), "escaped image syntax stays text");
+
+        let svg = "![placeholder](https://placehold.co/600x400/EEE/31343C)";
+        assert_eq!(image_line_text(svg).as_deref(), Some("placeholder"));
+        assert!(image_url_ok("https://placehold.co/600x400/EEE/31343C"));
+        assert!(!image_url_ok("ftp://x.dev/a.png"));
     }
 
     #[test]

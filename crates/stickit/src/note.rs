@@ -3,6 +3,7 @@
 use crate::config::{Config, IconPosition, NoteAction, NoteStyle, ReminderSettings};
 use crate::editor::{Doc, EditKind};
 use crate::gfx::{self, Clip};
+use crate::image;
 use crate::markdown::{self, is_table_separator, line_info, table_cells, table_pipes, Flags};
 use crate::motion::{Feel, Motion};
 use crate::popover::{self, SlashKind, ICON_TABS, SLASH};
@@ -330,6 +331,22 @@ struct Table {
     cols: Vec<f32>,
 }
 
+/// One image in a line that is nothing but images. `rect` is in content coordinates, physical
+/// pixels, and is only final after the paragraph heights are measured.
+#[derive(Clone, Debug)]
+struct ImageItem {
+    url: String,
+    rect: gfx::Rect,
+}
+
+/// A paragraph that live preview replaces with the pictures its Markdown points at.
+#[derive(Clone, Debug)]
+struct ImageRow {
+    /// Paragraph index in the buffer.
+    line: usize,
+    items: Vec<ImageItem>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popover {
     /// The formatting toolbar over selected text; `colors` shows the badge colours.
@@ -517,6 +534,9 @@ pub struct Note {
     goal_x: Option<f32>,
     decos: Vec<(std::ops::Range<usize>, Deco)>,
     tables: Vec<Table>,
+    /// Image-only paragraphs currently drawn as pictures. Empty while the caret is on such a
+    /// line, so it shows its raw Markdown for editing.
+    images: Vec<ImageRow>,
     /// Tables as painted (window coordinates) with the display offset of their first row, and
     /// the one the pointer is near (it shows + buttons to add a row or a column).
     table_rects: Vec<(gfx::Rect, usize)>,
@@ -713,6 +733,7 @@ impl Note {
             decos: Vec::new(),
             layout_caret_line: None,
             tables: Vec::new(),
+            images: Vec::new(),
             table_rects: Vec::new(),
             table_hover: None,
             table_geo: Vec::new(),
@@ -1235,6 +1256,7 @@ impl Note {
         self.decos.extend(marks.into_iter().map(|h| (h.text, Deco::Badge(h.color as u8))));
         self.layout_caret_line = caret_line;
         let (spacers, thin) = self.style_tables(fonts, &text, &mut flags, width, (&pal, size, line));
+        let image_bands = self.plan_images(&text, &mut flags, caret_line, width);
         // The shaper drops a trailing empty line; a sentinel space keeps it addressable.
         if text.is_empty() || text.ends_with('\n') {
             text.push(' ');
@@ -1283,6 +1305,12 @@ impl Note {
                 let a = attrs_for(markdown::COLLAPSED, &pal, size, line).metrics(Metrics::new(0.05, TABLE_RULE * s));
                 list.add_span(0..le - ls, &a);
             }
+            // An image paragraph reserves the picture's height; its Markdown is shaped away.
+            if let Some(band) = image_bands.get(i).copied().flatten().filter(|_| le > ls) {
+                let a = attrs_for(markdown::HIDDEN | markdown::COLLAPSED, &pal, size, line)
+                    .metrics(Metrics::new(0.05, band));
+                list.add_span(0..le - ls, &a);
+            }
             lines.push((ls..le, list));
         }
         self.sync_lines(&text, lines);
@@ -1297,6 +1325,7 @@ impl Note {
         // Apply pending invalidations before measuring.
         self.buffer.shape_until_scroll(fonts, false);
         self.measure(fonts);
+        self.place_images();
         self.layout_width = width;
         self.layout_dirty = false;
         self.clamp_scroll();
@@ -1664,6 +1693,93 @@ impl Note {
         (spacers, thin)
     }
 
+    /// Finds paragraphs that are nothing but `![alt](url)` images, reserves their height and
+    /// records where each picture goes. The whole Markdown line is collapsed (but still
+    /// addressable by the caret); the caret's own line is left raw for editing.
+    fn plan_images(
+        &mut self,
+        text: &str,
+        flags: &mut [Flags],
+        caret_line: Option<usize>,
+        width: f32,
+    ) -> Vec<Option<f32>> {
+        self.images.clear();
+        let count = text.split('\n').count();
+        let mut bands = vec![None; count];
+        let s = self.scale() * self.zoom as f32 / 100.0;
+        let zoom = self.zoom as f32 / 100.0;
+        let mut ls = 0;
+        for (i, line) in text.split('\n').enumerate() {
+            let le = ls + line.len();
+            let next = le + 1;
+            let table = self.tables.iter().any(|t| t.rows.iter().any(|r| r.start == ls));
+            let code = flags.get(ls..le).is_some_and(|f| f.iter().any(|f| f & markdown::CODE != 0));
+            if Some(i) == caret_line || line.trim().is_empty() || table || code {
+                ls = next;
+                continue;
+            }
+            let spans = markdown::images(line);
+            if spans.is_empty() {
+                ls = next;
+                continue;
+            }
+            // Only a line made solely of supported images becomes a picture block; anything
+            // else keeps its text (the alt text is still shown, without the syntax).
+            let mut at = 0;
+            let mut urls: Vec<(String, (f32, f32))> = Vec::new();
+            let mut ok = true;
+            for span in &spans {
+                if !line[at..span.start].trim().is_empty() || !markdown::image_url_ok(span.url) {
+                    ok = false;
+                    break;
+                }
+                let natural = match image::request(span.url) {
+                    image::Status::Ready(p) if p.width() > 0 && p.height() > 0 => {
+                        (p.width() as f32 * zoom, p.height() as f32 * zoom)
+                    }
+                    // Until it arrives (or if it fails) reserve a card-shaped box.
+                    _ => (220.0 * s, 130.0 * s),
+                };
+                urls.push((span.url.to_string(), natural));
+                at = span.end;
+            }
+            if !ok || !line[at..].trim().is_empty() {
+                ls = next;
+                continue;
+            }
+            let naturals: Vec<(f32, f32)> = urls.iter().map(|(_, n)| *n).collect();
+            let (sizes, band) = image_sizes(&naturals, width, s);
+            let pad = 4.0 * s;
+            let gap = 8.0 * s;
+            let mut x = 0.0;
+            let items = urls
+                .iter()
+                .zip(sizes)
+                .map(|((url, _), (w, h))| {
+                    let item = ImageItem { url: url.clone(), rect: (x, pad, w, h) };
+                    x += w + gap;
+                    item
+                })
+                .collect();
+            markdown::mark(flags, ls..le, markdown::HIDDEN | markdown::COLLAPSED);
+            bands[i] = Some(band);
+            self.images.push(ImageRow { line: i, items });
+            ls = next;
+        }
+        bands
+    }
+
+    /// Turns an image row's paragraph-relative y into content coordinates now that the buffer
+    /// has measured every paragraph.
+    fn place_images(&mut self) {
+        let tops: Vec<f32> = self.images.iter().map(|row| self.line_top(row.line)).collect();
+        for (row, top) in self.images.iter_mut().zip(tops) {
+            for item in &mut row.items {
+                item.rect.1 += top;
+            }
+        }
+    }
+
     /// Caret position in buffer coordinates: (x, line_top, line_height).
     fn caret_geom(&self, display_off: usize) -> Option<(f32, f32, f32)> {
         let c = self.cursor_at(display_off);
@@ -1826,6 +1942,12 @@ impl Note {
             );
             self.sync_scroll(fonts);
         }
+    }
+
+    /// A background image came in: lay its line out at its real aspect ratio.
+    pub fn images_loaded(&mut self) {
+        self.layout_dirty = true;
+        self.needs_paint = true;
     }
 
     /// Call after anything that changes text, caret or selection.
@@ -4782,6 +4904,7 @@ impl Note {
         let opacity = self.alpha();
         let fade = |item: &BarItem, alpha: u8| if item.fade { (alpha as f32 * bar_chrome) as u8 } else { alpha };
         let buffer = &mut self.buffer;
+        let image_rows = &self.images;
         let (fonts, swash) = (&mut shared.fonts, &mut shared.swash);
 
         self.surface.paint(width, height, opacity, |data| {
@@ -4935,6 +5058,29 @@ impl Note {
                     for c in cols {
                         x += c;
                         gfx::fill_rect(&mut pm, x - hair, y0, hair, y1 - y0, ink, line_a);
+                    }
+                }
+                let image_clip = Clip { x0: cx as i32, y0: cy as i32, x1: (cx + cw) as i32, y1: (cy + ch) as i32 };
+                for row in image_rows {
+                    for item in &row.items {
+                        let (x, y, w, h) = item.rect;
+                        let py = cy + y - scroll;
+                        if py + h < cy || py > cy + ch {
+                            continue;
+                        }
+                        let (dx, dy) = ((cx + x).round() as i32, py.round() as i32);
+                        let (dw, dh) = ((w.round() as u32).max(1), (h.round() as u32).max(1));
+                        match image::status(&item.url) {
+                            image::Status::Ready(_) => {
+                                if let Some(src) = image::scaled(&item.url, dw, dh) {
+                                    gfx::blit_image(pm.data_mut(), width, image_clip, &src, dx, dy);
+                                }
+                            }
+                            image::Status::Pending => {
+                                draw_image_placeholder(&mut pm, (cx + x, py, w, h), s, &pal, false)
+                            }
+                            image::Status::Failed => draw_image_placeholder(&mut pm, (cx + x, py, w, h), s, &pal, true),
+                        }
                     }
                 }
                 if let Some((row_h, col_h)) = handles {
@@ -5205,6 +5351,29 @@ fn draw_popover(
     }
 }
 
+/// Fits a row of pictures into `width` (physical pixels): a common height, never upscaling
+/// past an image's natural size, with a gap between them. Returns each size and the paragraph
+/// height, including the padding around the row.
+fn image_sizes(natural: &[(f32, f32)], width: f32, s: f32) -> (Vec<(f32, f32)>, f32) {
+    if natural.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let pad = 4.0 * s;
+    let gap = 8.0 * s;
+    let max_h = 340.0 * s;
+    let avail = (width - 2.0 * s).max(1.0);
+    let content = (avail - gap * natural.len().saturating_sub(1) as f32).max(20.0);
+    let aspects: Vec<f32> = natural.iter().map(|(w, h)| (w / h.max(1.0)).max(0.01)).collect();
+    let shortest = natural.iter().map(|(_, h)| *h).fold(f32::INFINITY, f32::min);
+    let mut h = shortest.min(max_h).max(1.0);
+    let total: f32 = aspects.iter().sum();
+    if total * h > content {
+        h = (content / total).max(1.0);
+    }
+    let sizes = aspects.iter().map(|a| ((a * h).max(1.0), h)).collect();
+    (sizes, h + 2.0 * pad)
+}
+
 fn attrs_for(f: Flags, pal: &Palette, size: f32, line: f32) -> Attrs<'static> {
     use markdown::*;
     let mut a = Attrs::new().family(Family::SansSerif).color(pal.text.text(255));
@@ -5254,6 +5423,10 @@ pub fn title_of(text: &str) -> String {
 /// The note's non-empty lines without markdown marks (rules skipped).
 fn text_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let clean = |line: &str| -> String {
+        // A page that starts with a picture is titled by its alt text, not the Markdown.
+        if let Some(alt) = markdown::image_line_text(line) {
+            return alt;
+        }
         let line = &markdown::strip_marks(line);
         if is_table_separator(line) {
             return String::new();
@@ -5422,6 +5595,35 @@ fn draw_icon(pm: &mut PixmapMut, icon: Icon, cx: f32, cy: f32, s: f32, c: Rgb, a
     }
 }
 
+/// A picture that is still loading (or could not load): a soft card with a mountain icon, or a
+/// crossed-out one when it failed. The box is already the size the real image will take.
+fn draw_image_placeholder(pm: &mut PixmapMut, r: gfx::Rect, s: f32, pal: &Palette, failed: bool) {
+    let Some(card) = gfx::rounded_rect(r.0, r.1, r.2, r.3, 6.0 * s) else { return };
+    gfx::fill_path(pm, &card, pal.text, pal.soft);
+    gfx::stroke_path(pm, &card, s.max(1.0), pal.text, 36);
+    let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+    let k = (r.2.min(r.3) / (80.0 * s).max(1.0)).clamp(0.6, 1.3);
+    let mountain = [
+        (cx - 11.0 * s * k, cy + 6.0 * s * k),
+        (cx - 3.0 * s * k, cy - 5.0 * s * k),
+        (cx + 2.0 * s * k, cy + 1.0 * s * k),
+        (cx + 6.0 * s * k, cy - 3.0 * s * k),
+        (cx + 11.0 * s * k, cy + 6.0 * s * k),
+    ];
+    if let Some(p) = gfx::polyline(&mountain, false) {
+        gfx::stroke_path(pm, &p, 1.6 * s, pal.secondary, 200);
+    }
+    if let Some(sun) = gfx::circle(cx + 7.0 * s * k, cy - 6.0 * s * k, 1.8 * s * k) {
+        gfx::fill_path(pm, &sun, pal.secondary, 200);
+    }
+    if failed {
+        let slash = [(cx - 13.0 * s * k, cy - 13.0 * s * k), (cx + 13.0 * s * k, cy + 13.0 * s * k)];
+        if let Some(p) = gfx::polyline(&slash, false) {
+            gfx::stroke_path(pm, &p, 2.0 * s, pal.alert, 230);
+        }
+    }
+}
+
 /// The part of a note window that takes clicks (physical px: x, y, w, h), given its card and
 /// window size. A one-line note takes them on its card only; a page also on the resize handles
 /// reaching `edge` past the card; an open menu can overflow the card, so then the whole window.
@@ -5527,6 +5729,25 @@ mod tests {
         assert_eq!(title_of("# Groceries\n- [ ] milk"), "Groceries");
         assert_eq!(title_of("---\n\n- [x] **done** thing"), "done thing");
         assert_eq!(title_of("> quoted `code`"), "quoted code");
+        assert_eq!(title_of("![Sunset](file:///a.png)\nhello"), "Sunset");
+        assert_eq!(title_of("![ ](file:///a.png)"), "Image");
         assert_eq!(title_of("   \n"), "New note");
+    }
+
+    #[test]
+    fn images_fit_the_note_width_without_upscaling() {
+        // A 600×400 picture in a 260px column fills the width, keeping its aspect ratio.
+        let (sizes, band) = image_sizes(&[(600.0, 400.0)], 260.0, 1.0);
+        assert!((sizes[0].0 - 258.0).abs() < 0.01 && (sizes[0].1 - 172.0).abs() < 0.01);
+        assert!((band - (172.0 + 8.0)).abs() < 0.01);
+        // A small icon stays its natural size.
+        let (sizes, _) = image_sizes(&[(16.0, 16.0)], 260.0, 1.0);
+        assert_eq!(sizes[0], (16.0, 16.0));
+        // Two pictures share a height and fit side by side, with an 8px gap.
+        let (sizes, band) = image_sizes(&[(600.0, 400.0), (300.0, 400.0)], 260.0, 1.0);
+        let total = sizes[0].0 + sizes[1].0 + 8.0;
+        assert!(total <= 260.0 + 0.01, "row fits: {total}");
+        assert!((sizes[0].1 - sizes[1].1).abs() < 0.01, "equal heights");
+        assert!((band - sizes[0].1 - 8.0).abs() < 0.01);
     }
 }

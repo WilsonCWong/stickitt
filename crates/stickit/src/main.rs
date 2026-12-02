@@ -7,6 +7,7 @@ mod desktops;
 mod dock;
 mod editor;
 mod gfx;
+mod image;
 mod input;
 mod instance;
 mod markdown;
@@ -110,6 +111,9 @@ fn main() {
             let _ = p.send_event(e);
         }
     };
+    // Images finish decoding on worker threads; wake the loop to lay them out.
+    let proxy = Mutex::new(event_loop.create_proxy());
+    image::set_wake(move || send(&proxy, app::UserEvent::Images));
     let proxy = Mutex::new(event_loop.create_proxy());
     GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
         if e.state == HotKeyState::Pressed {
