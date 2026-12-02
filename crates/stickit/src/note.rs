@@ -16,6 +16,7 @@ use cosmic_text::{
     Metrics, Scroll, Shaping, Style, SwashCache, UnderlineStyle, Weight, Wrap,
 };
 use std::error::Error;
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tiny_skia::PixmapMut;
@@ -32,6 +33,15 @@ const EDGE: f32 = 7.0;
 const CARD_SIZE: (f64, f64) = (280.0, 250.0);
 pub const DEFAULT_SIZE: (f64, f64) = (CARD_SIZE.0 + 2.0 * MARGIN.0 as f64, CARD_SIZE.1 + (MARGIN.1 + MARGIN.2) as f64);
 const MIN_SIZE: (f64, f64) = (180.0 + 2.0 * MARGIN.0 as f64, 120.0 + (MARGIN.1 + MARGIN.2) as f64);
+
+/// Height of the tab strip under the top bar, in logical pixels.
+const TAB_BAR_H: f32 = 30.0;
+/// A tab pill inside that strip.
+const TAB_MIN_W: f32 = 64.0;
+const TAB_MAX_W: f32 = 160.0;
+const TAB_PAD: f32 = 9.0;
+const TAB_GAP: f32 = 4.0;
+const TAB_CLOSE: f32 = 16.0;
 
 const BLINK: Duration = Duration::from_millis(530);
 /// Stop blinking after this much inactivity so an idle note costs zero CPU.
@@ -84,6 +94,14 @@ impl Mode {
             Mode::Desktop => WindowLevel::AlwaysOnBottom,
         }
     }
+}
+
+/// What a click in the tab strip does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TabHit {
+    Select(usize),
+    Close(usize),
+    New,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -185,6 +203,103 @@ impl Deco {
 
 /// A table as painted: each row's (top, height), and the column widths.
 type TableDraw = (Vec<(f32, f32)>, Vec<f32>);
+
+/// A tab as painted: its pill, optional close button, and the shaped title.
+struct TabDraw {
+    rect: gfx::Rect,
+    close: Option<gfx::Rect>,
+    label: Buffer,
+    index: usize,
+    active: bool,
+}
+
+/// The tab strip's laid-out pills and the rectangle they scroll inside.
+struct TabStrip {
+    tabs: Vec<TabDraw>,
+    /// Where tab pills are clipped while the strip scrolls.
+    clip: gfx::Rect,
+    /// The whole strip, including the + button.
+    bar: gfx::Rect,
+    plus: gfx::Rect,
+}
+
+/// All documents of one note. `Deref`/`DerefMut` expose the active one, so the rest of the note
+/// keeps reading and editing `self.doc` as if there were only one document.
+struct Tabs {
+    docs: Vec<Doc>,
+    current: usize,
+    /// Horizontal offset of the tab strip, in physical pixels.
+    bar_scroll: f32,
+    /// Bring the current tab into view on the next layout (after selecting or adding one).
+    reveal: bool,
+}
+
+impl Tabs {
+    fn new(mut bodies: Vec<String>, mut active: usize) -> Self {
+        if bodies.is_empty() {
+            bodies.push(String::new());
+        }
+        active = active.min(bodies.len() - 1);
+        Self { docs: bodies.into_iter().map(Doc::new).collect(), current: active, bar_scroll: 0.0, reveal: true }
+    }
+
+    fn len(&self) -> usize {
+        self.docs.len()
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.docs.iter().map(|d| d.text.clone()).collect()
+    }
+
+    fn select(&mut self, index: usize) {
+        if index < self.docs.len() {
+            self.current = index;
+            self.reveal = true;
+        }
+    }
+
+    fn add(&mut self) {
+        self.docs.push(Doc::new(String::new()));
+        self.current = self.docs.len() - 1;
+        self.reveal = true;
+    }
+
+    /// Closes a tab; the last one never closes. Returns whether the active document changed.
+    fn close(&mut self, index: usize) -> bool {
+        if self.docs.len() <= 1 || index >= self.docs.len() {
+            return false;
+        }
+        let was_active = index == self.current;
+        self.docs.remove(index);
+        if index < self.current {
+            self.current -= 1;
+        } else if was_active {
+            self.current = self.current.min(self.docs.len() - 1);
+        }
+        self.reveal = true;
+        was_active
+    }
+
+    fn fold_all(&mut self) {
+        for doc in &mut self.docs {
+            doc.fold();
+        }
+    }
+}
+
+impl Deref for Tabs {
+    type Target = Doc;
+
+    fn deref(&self) -> &Doc {
+        &self.docs[self.current]
+    }
+}
+
+impl DerefMut for Tabs {
+    fn deref_mut(&mut self) -> &mut Doc {
+        &mut self.docs[self.current]
+    }
+}
 
 /// A Markdown table shown as a grid. `decorate` finds it; `style_tables` sizes its columns
 /// (or leaves it as plain text while the caret is in it or it is too wide for the note).
@@ -307,6 +422,10 @@ enum Zone {
     Popover,
     Resize(ResizeDirection),
     Button(Action),
+    /// A tab, its close button, or the + button.
+    Tab(TabHit),
+    /// The tab strip but not a control on it.
+    TabBar,
     Bar,
     Text,
 }
@@ -315,7 +434,8 @@ pub struct Note {
     pub id: i64,
     pub window: Rc<Window>,
     surface: Surface,
-    pub doc: Doc,
+    /// Every tab; dereferences to the active document.
+    doc: Tabs,
     /// A preset index or `theme::CUSTOM + hue`.
     pub color: u16,
     /// Page icon (an emoji), empty for none.
@@ -408,6 +528,12 @@ pub struct Note {
     last_click: Option<(Instant, (f64, f64), u8)>,
     hits: Vec<((f32, f32, f32, f32), Action)>,
     hover: Option<Action>,
+    /// Click targets in the tab strip, the control under the pointer, and the strip's scroll
+    /// state from the last layout.
+    tab_hits: Vec<(gfx::Rect, TabHit)>,
+    tab_hover: Option<TabHit>,
+    tab_bar: Option<gfx::Rect>,
+    tab_scroll_max: f32,
     popover: Option<Popover>,
     pop_rect: Option<(f32, f32, f32, f32)>,
     pop_hits: Vec<((f32, f32, f32, f32), PopHit)>,
@@ -529,7 +655,7 @@ impl Note {
             id: rec.id,
             window,
             surface,
-            doc: Doc::new(rec.body.clone()),
+            doc: Tabs::new(rec.tabs.clone(), rec.active_tab),
             color: rec.color,
             icon: rec.icon.clone(),
             list: rec.list,
@@ -586,6 +712,10 @@ impl Note {
             last_click: None,
             hits: Vec::new(),
             hover: None,
+            tab_hits: Vec::new(),
+            tab_hover: None,
+            tab_bar: None,
+            tab_scroll_max: 0.0,
             popover: None,
             pop_rect: None,
             pop_hits: Vec::new(),
@@ -633,7 +763,8 @@ impl Note {
     pub fn record(&self) -> NoteRecord {
         NoteRecord {
             id: self.id,
-            body: self.doc.text.clone(),
+            tabs: self.doc.bodies(),
+            active_tab: self.doc.current,
             pos: self.placed_at.or_else(|| {
                 let minimized = self.window.is_minimized().unwrap_or(false);
                 self.window
@@ -673,6 +804,7 @@ impl Note {
 
     fn expand(&mut self) {
         self.expanded = true;
+        self.doc.reveal = true;
         self.view_dirty = true;
         self.needs_paint = true;
         self.window.focus_window();
@@ -990,7 +1122,7 @@ impl Note {
         let s = self.scale();
         let (kx, ky, kw, kh) = self.card();
         let st = &self.st;
-        let top = st.top_bar + st.icon_row(!self.icon.is_empty()) + st.gap;
+        let top = st.top_bar + TAB_BAR_H + st.icon_row(!self.icon.is_empty()) + st.gap;
         let (x, y) = (kx + st.padding * s, ky + top * s);
         (x, y, (kw - 2.0 * st.padding * s).max(1.0), (kh - top * s - st.bottom_padding * s).max(1.0))
     }
@@ -1535,6 +1667,76 @@ impl Note {
         fallback
     }
 
+    // ---- tabs ----------------------------------------------------------------------------
+
+    /// Resets the per-view state a switch needs: text is re-shaped, scrolled to the top and
+    /// any menu or drag from the old tab is gone. Each `Doc` keeps its own caret and undo.
+    fn tab_changed(&mut self) {
+        self.doc.preedit = None;
+        self.tab_hover = None;
+        self.tab_hits.clear();
+        self.layout_dirty = true;
+        self.page_scroll = None;
+        self.goal_x = None;
+        self.scroll = 0.0;
+        self.popover = None;
+        self.pop_hover = None;
+        self.table_hover = None;
+        self.table_cell = None;
+        self.table_handles = None;
+        self.drag_select = false;
+        self.editing = false;
+        self.last_click = None;
+        self.needs_paint = true;
+        self.dirty = true;
+        self.last_input = Instant::now();
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        if index >= self.doc.len() {
+            return;
+        }
+        if index != self.doc.current {
+            self.doc.preedit = None;
+            self.doc.select(index);
+            self.tab_changed();
+        }
+        self.window.focus_window();
+    }
+
+    fn add_tab(&mut self) {
+        self.doc.preedit = None;
+        self.doc.add();
+        self.tab_changed();
+        self.window.focus_window();
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        if self.doc.len() <= 1 {
+            return;
+        }
+        if index == self.doc.current {
+            self.doc.preedit = None;
+        }
+        let was_active = self.doc.close(index);
+        self.tab_hover = None;
+        self.tab_hits.clear();
+        if was_active {
+            self.tab_changed();
+        } else {
+            self.needs_paint = true;
+            self.dirty = true;
+        }
+    }
+
+    fn tab_click(&mut self, hit: TabHit) {
+        match hit {
+            TabHit::Select(i) => self.select_tab(i),
+            TabHit::Close(i) => self.close_tab(i),
+            TabHit::New => self.add_tab(),
+        }
+    }
+
     /// Doc offset under a buffer-space point.
     fn hit_buffer(&self, bx: f32, by: f32) -> usize {
         if by >= self.content_h {
@@ -1931,11 +2133,13 @@ impl Note {
                 self.layout_dirty = true;
                 self.dirty = true;
                 self.needs_paint = true;
+                self.doc.reveal = true;
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.layout_dirty = true;
                 self.dirty = true;
                 self.needs_paint = true;
+                self.doc.reveal = true;
                 // The area is given to macOS in points, which a new scale changes.
                 self.reapply_click_area();
             }
@@ -1975,7 +2179,9 @@ impl Note {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.hovered = false;
-                if self.hover.take().is_some() {
+                let a = self.hover.take();
+                let b = self.tab_hover.take();
+                if a.is_some() || b.is_some() {
                     self.needs_paint = true;
                 }
             }
@@ -2006,6 +2212,22 @@ impl Note {
                 };
                 self.icon_row = if down { self.icon_row + 1 } else { self.icon_row.saturating_sub(1) };
                 self.needs_paint = true;
+            }
+            WindowEvent::MouseWheel { delta, .. }
+                if self.tab_bar.is_some_and(|r| contains(r, self.pointer.0 as f32, self.pointer.1 as f32))
+                    && !self.pop_rect.is_some_and(|r| contains(r, self.pointer.0 as f32, self.pointer.1 as f32)) =>
+            {
+                // Over the tab strip the wheel scrolls it horizontally; a vertical wheel works
+                // too. With no overflow there is nothing to do, and the note text stays put.
+                if self.tab_scroll_max > 0.0 {
+                    let scroll = tab_scroll_after(self.doc.bar_scroll, delta, self.scale(), self.tab_scroll_max);
+                    if scroll != self.doc.bar_scroll {
+                        self.doc.bar_scroll = scroll;
+                        self.tab_hits.clear();
+                        self.tab_hover = None;
+                        self.needs_paint = true;
+                    }
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let dy = match delta {
@@ -2446,7 +2668,8 @@ impl Note {
             // ":fire:" becomes 🔥 as soon as the closing colon is typed.
             if t == ":" {
                 if let Some((start, emoji)) = self.closed_shortcode() {
-                    self.doc.replace(start..self.doc.cursor, emoji, EditKind::Other);
+                    let cursor = self.doc.cursor;
+                    self.doc.replace(start..cursor, emoji, EditKind::Other);
                     self.popover = None;
                 }
             }
@@ -3570,8 +3793,14 @@ impl Note {
         if let Some((_, a)) = self.hits.iter().rev().find(|(r, _)| contains(*r, x, y)) {
             return Zone::Button(*a);
         }
+        if let Some((_, hit)) = self.tab_hits.iter().rev().find(|(r, _)| contains(*r, x, y)) {
+            return Zone::Tab(*hit);
+        }
         if y < ky + self.st.top_bar * s {
             return Zone::Bar;
+        }
+        if y < ky + (self.st.top_bar + TAB_BAR_H) * s {
+            return Zone::TabBar;
         }
         Zone::Text
     }
@@ -3682,7 +3911,7 @@ impl Note {
         // note, it is simply not hovered.
         let busy = self.resizing.is_some() || self.moving.is_some() || self.drag_select || self.hue_drag;
         if !busy && !crate::input::inside(x, y, self.window.inner_size()) {
-            if std::mem::take(&mut self.hovered) || self.hover.take().is_some() {
+            if std::mem::take(&mut self.hovered) || self.hover.take().is_some() || self.tab_hover.take().is_some() {
                 self.needs_paint = true;
             }
             return;
@@ -3748,6 +3977,14 @@ impl Note {
             self.hover = hover;
             self.needs_paint = true;
         }
+        let tab_hover = match zone {
+            Zone::Tab(hit) => Some(hit),
+            _ => None,
+        };
+        if tab_hover != self.tab_hover {
+            self.tab_hover = tab_hover;
+            self.needs_paint = true;
+        }
         let pop_hover = match zone {
             Zone::Popover => self.pop_hits.iter().find(|(r, _)| contains(*r, x as f32, y as f32)).map(|(_, h)| *h),
             _ => None,
@@ -3768,8 +4005,8 @@ impl Note {
                 ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::NeswResize,
                 ResizeDirection::NorthWest | ResizeDirection::SouthEast => CursorIcon::NwseResize,
             },
-            Zone::Button(_) | Zone::Popover => CursorIcon::Pointer,
-            Zone::Bar | Zone::Outside => CursorIcon::Default,
+            Zone::Button(_) | Zone::Popover | Zone::Tab(_) => CursorIcon::Pointer,
+            Zone::Bar | Zone::TabBar | Zone::Outside => CursorIcon::Default,
             Zone::Text => {
                 let off = self.hit_window(x, y);
                 let link = !self.raw_line_at(off) && self.link_at(off).is_some();
@@ -3825,6 +4062,11 @@ impl Note {
         }
         match zone {
             Zone::Outside => return self.screen_point().map(|(x, y)| Cmd::PassClick(x, y)),
+            Zone::Tab(hit) => {
+                self.tab_click(hit);
+                return None;
+            }
+            Zone::TabBar => return None,
             Zone::Popover => {
                 let hit = self.pop_hits.iter().find(|(r, _)| contains(*r, x as f32, y as f32)).map(|(_, h)| *h);
                 if hit == Some(PopHit::Hue) {
@@ -4106,7 +4348,7 @@ impl Note {
     /// fold the undo history into compact steps, and keep the table width cache small.
     pub fn trim(&mut self) {
         self.surface.trim();
-        self.doc.fold();
+        self.doc.fold_all();
         if self.cell_widths.len() > 256 {
             self.cell_widths.clear();
         }
@@ -4119,6 +4361,84 @@ impl Note {
     }
 
     // ---- painting -----------------------------------------------------------------------
+
+    /// Lays out the tab strip under the top bar. Tabs scroll horizontally inside the strip;
+    /// the + button stays pinned at its right end.
+    fn layout_tabs(&mut self, fonts: &mut FontSystem) -> TabStrip {
+        let s = self.scale();
+        let (kx, ky, kw, _) = self.card();
+        let bar = (kx + 10.0 * s, ky + self.st.top_bar * s, (kw - 20.0 * s).max(1.0), TAB_BAR_H * s);
+        let btn = 24.0 * s;
+        let plus = (bar.0 + bar.2 - btn, bar.1 + (bar.3 - btn) / 2.0, btn, btn);
+        let clip = (bar.0, bar.1 + 3.0 * s, (plus.0 - TAB_GAP * s - bar.0).max(1.0), (bar.3 - 6.0 * s).max(1.0));
+        self.tab_bar = Some(bar);
+        let n = self.doc.len();
+        let show_close = n > 1;
+        let fs = 12.0 * s;
+        let close_w = TAB_CLOSE * s;
+        let pad = TAB_PAD * s;
+        let gap = TAB_GAP * s;
+        let (min_w, max_w) = (TAB_MIN_W * s, TAB_MAX_W * s);
+        let text_limit = (max_w - 2.0 * pad - if show_close { close_w } else { 0.0 }).max(1.0);
+        let mut widths = Vec::with_capacity(n);
+        let mut titles = Vec::with_capacity(n);
+        for i in 0..n {
+            let title = title_of(&self.doc.docs[i].text);
+            let natural = label_width(&small_label(fonts, &title, fs, Weight::MEDIUM));
+            let text_w = natural.min(text_limit);
+            let w = (text_w + 2.0 * pad + if show_close { close_w } else { 0.0 }).clamp(min_w, max_w);
+            widths.push(w);
+            titles.push((title, text_w));
+        }
+        let total = widths.iter().sum::<f32>() + gap * (n.saturating_sub(1)) as f32;
+        let max_scroll = tab_overflow(total, clip.2);
+        self.tab_scroll_max = max_scroll;
+        let mut scroll = self.doc.bar_scroll.clamp(0.0, max_scroll);
+        if self.doc.reveal {
+            let active = self.doc.current;
+            let start = widths[..active].iter().sum::<f32>() + gap * active as f32;
+            let end = start + widths[active];
+            if start < scroll {
+                scroll = start;
+            } else if end > scroll + clip.2 {
+                scroll = (end - clip.2).min(max_scroll);
+            }
+            self.doc.reveal = false;
+        }
+        self.doc.bar_scroll = scroll;
+
+        self.tab_hits.clear();
+        let mut tabs = Vec::new();
+        let mut x = clip.0 - scroll;
+        for (i, w) in widths.into_iter().enumerate() {
+            let rect = (x, clip.1, w, clip.3);
+            if rect.0 + rect.2 > clip.0 && rect.0 < clip.0 + clip.2 {
+                let (title, text_w) = &titles[i];
+                let close =
+                    show_close.then(|| (x + w - pad - close_w, clip.1 + (clip.3 - close_w) / 2.0, close_w, close_w));
+                let visible = |r: gfx::Rect| r.0 >= clip.0 && r.0 + r.2 <= clip.0 + clip.2;
+                let close = close.filter(|&r| visible(r));
+                let hit =
+                    (rect.0.max(clip.0), rect.1, (rect.0 + rect.2).min(clip.0 + clip.2) - rect.0.max(clip.0), rect.3);
+                if hit.2 > 0.0 {
+                    self.tab_hits.push((hit, TabHit::Select(i)));
+                }
+                if let Some(r) = close {
+                    self.tab_hits.push((r, TabHit::Close(i)));
+                }
+                tabs.push(TabDraw {
+                    rect,
+                    close,
+                    label: ellipsized(fonts, title, fs, Weight::MEDIUM, *text_w),
+                    index: i,
+                    active: i == self.doc.current,
+                });
+            }
+            x += w + gap;
+        }
+        self.tab_hits.push((plus, TabHit::New));
+        TabStrip { tabs, clip, bar, plus }
+    }
 
     fn layout_bar(&self, fonts: &mut FontSystem) -> Vec<BarItem> {
         let s = self.scale();
@@ -4193,7 +4513,10 @@ impl Note {
                 }
                 IconPosition::Page => {
                     let b = (st.icon_size + 10.0) * s;
-                    (st.icon_size * s, (kx + st.padding * s - 5.0 * s, ky + st.top_bar * s - 2.0 * s, b, b))
+                    (
+                        st.icon_size * s,
+                        (kx + st.padding * s - 5.0 * s, ky + (st.top_bar + TAB_BAR_H) * s - 2.0 * s, b, b),
+                    )
                 }
             };
             items.push(BarItem {
@@ -4312,7 +4635,9 @@ impl Note {
         let (kx, ky, kw, kh) = self.card();
         let (cx, cy, cw, ch) = self.content_rect();
         let bar = self.layout_bar(&mut shared.fonts);
+        let mut tab_strip = self.layout_tabs(&mut shared.fonts);
         self.hits = bar.iter().filter_map(|i| i.action.map(|a| (i.rect, a))).collect();
+        let tab_hover = self.tab_hover;
 
         // Everything that needs `&self` is computed before the surface is borrowed.
         let sel_rects = match self.doc.selection() {
@@ -4474,9 +4799,47 @@ impl Note {
                         gfx::stroke_dashed(&mut pm, &card, 1.5 * s, pal.accent, 230, 5.0 * s, 4.0 * s);
                     }
                 }
+                // The tab strip under the top bar: a hairline, scrolling pills, and +.
+                let strip = tab_strip.bar;
+                let strip_clip = tab_strip.clip;
+                let hair = s.max(1.0);
+                gfx::fill_rect(&mut pm, strip.0, strip.1 + strip.3 - hair, strip.2, hair, pal.text, 14);
+                for t in &tab_strip.tabs {
+                    let hovered = matches!(tab_hover, Some(TabHit::Select(i)) if i == t.index);
+                    let alpha = if t.active {
+                        pal.soft + 12
+                    } else if hovered {
+                        pal.soft
+                    } else {
+                        0
+                    };
+                    if alpha > 0 {
+                        fill_tab(&mut pm, t.rect, strip_clip, 6.0 * s, pal.text, alpha);
+                    }
+                    if let Some(r) = t.close {
+                        let close_hover = tab_hover == Some(TabHit::Close(t.index));
+                        if close_hover {
+                            if let Some(p) = gfx::rounded_rect(r.0, r.1, r.2, r.3, 4.0 * s) {
+                                gfx::fill_path(&mut pm, &p, pal.text, pal.soft);
+                            }
+                        }
+                        let color = if close_hover { pal.text } else { pal.secondary };
+                        draw_icon(&mut pm, Icon::SmallX, r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, s, color, 190);
+                    }
+                }
+                let tab_plus = tab_strip.plus;
+                if tab_hover == Some(TabHit::New) {
+                    if let Some(p) = gfx::rounded_rect(tab_plus.0, tab_plus.1, tab_plus.2, tab_plus.3, 6.0 * s) {
+                        gfx::fill_path(&mut pm, &p, pal.text, pal.soft);
+                    }
+                }
+                let (pcx, pcy) = (tab_plus.0 + tab_plus.2 / 2.0, tab_plus.1 + tab_plus.3 / 2.0);
+                gfx::fill_rect(&mut pm, pcx - 4.5 * s, pcy - 0.75 * s, 9.0 * s, 1.5 * s, pal.secondary, 255);
+                gfx::fill_rect(&mut pm, pcx - 0.75 * s, pcy - 4.5 * s, 1.5 * s, 9.0 * s, pal.secondary, 255);
+
                 for &((x, top, rw, lh), deco, _) in decos.iter().filter(|(_, d, _)| d.is_background()) {
                     let y = cy + top - scroll;
-                    if y + lh < ky + self.st.top_bar * s - 4.0 * s || y > ky + kh {
+                    if y + lh < cy || y > cy + ch {
                         continue;
                     }
                     let (path, color, alpha) = match deco {
@@ -4519,7 +4882,7 @@ impl Note {
                         continue;
                     }
                     let (y0, y1) = (cy + top - scroll, cy + last + lh - scroll);
-                    if y1 < ky + self.st.top_bar * s || y0 > ky + kh {
+                    if y1 < cy || y0 > cy + ch {
                         continue;
                     }
                     let w: f32 = cols.iter().sum();
@@ -4576,8 +4939,8 @@ impl Note {
                     }
                 }
                 for &(x, y, rw, rh) in &sel_rects {
-                    let top = (cy + y - scroll).max(cy - 4.0 * s);
-                    let bottom = (cy + y - scroll + rh).min(cy + ch + 4.0 * s);
+                    let top = (cy + y - scroll).max(cy);
+                    let bottom = (cy + y - scroll + rh).min(cy + ch);
                     if bottom > top {
                         gfx::fill_rect(&mut pm, cx + x, top, rw, bottom - top, pal.selection.0, pal.selection.1);
                     }
@@ -4611,7 +4974,7 @@ impl Note {
             // Text: glyph coverage is blended straight into the buffer, clipped to the text area.
             let text_clip = Clip {
                 x0: (kx + 4.0 * s) as i32,
-                y0: (ky + self.st.top_bar * s - 4.0 * s) as i32,
+                y0: cy as i32,
                 x1: (kx + kw - 4.0 * s) as i32,
                 y1: (ky + kh - 6.0 * s) as i32,
             };
@@ -4633,8 +4996,27 @@ impl Note {
                 }
             }
 
+            let tab_clip = tab_strip.clip;
+            for t in &mut tab_strip.tabs {
+                let color = if t.active || matches!(tab_hover, Some(TabHit::Select(i)) if i == t.index) {
+                    pal.text
+                } else {
+                    pal.secondary
+                };
+                let lh = t.label.layout_runs().next().map_or(t.rect.3, |r| r.line_height);
+                let lx = (t.rect.0 + TAB_PAD * s).round() as i32;
+                let ly = (t.rect.1 + (t.rect.3 - lh) / 2.0).round() as i32;
+                let clip = Clip {
+                    x0: t.rect.0.max(tab_clip.0) as i32,
+                    y0: t.rect.1 as i32,
+                    x1: (t.rect.0 + t.rect.2).min(tab_clip.0 + tab_clip.2) as i32,
+                    y1: (t.rect.1 + t.rect.3) as i32,
+                };
+                gfx::draw_text(&mut t.label, fonts, swash, color.text(255), data, width, clip, (lx, ly));
+            }
+
             let Some(mut pm) = PixmapMut::from_bytes(data, width, height) else { return };
-            let visible = |y: f32, lh: f32| y + lh > cy - 4.0 * s && y < cy + ch + 4.0 * s;
+            let visible = |y: f32, lh: f32| y + lh > cy && y < cy + ch;
             for ((x, top, rw, lh), deco, pop) in decos {
                 let y = cy + top - scroll;
                 if !visible(y, lh) {
@@ -4902,6 +5284,52 @@ pub fn label_width(b: &Buffer) -> f32 {
     b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max)
 }
 
+/// How far the tab strip can scroll: the pill row's width beyond the viewport.
+fn tab_overflow(total: f32, view: f32) -> f32 {
+    (total - view).max(0.0)
+}
+
+/// New tab-strip offset for a wheel event. A vertical wheel scrolls the strip horizontally;
+/// horizontal trackpad motion wins when it is the larger axis. Positive movement reveals tabs
+/// further along.
+fn tab_scroll_after(scroll: f32, delta: &MouseScrollDelta, scale: f32, max: f32) -> f32 {
+    let step = 40.0 * scale;
+    let by = match delta {
+        MouseScrollDelta::LineDelta(x, y) => {
+            if x.abs() > y.abs() {
+                *x * step
+            } else {
+                -*y * step
+            }
+        }
+        MouseScrollDelta::PixelDelta(p) => {
+            if p.x.abs() > p.y.abs() {
+                p.x as f32
+            } else {
+                -(p.y as f32)
+            }
+        }
+    };
+    (scroll + by).clamp(0.0, max)
+}
+
+/// Fills a tab pill, clipping it to the strip while the tabs scroll. A pill cut by the strip's
+/// edge keeps square cut ends rather than bleeding under the + button.
+fn fill_tab(pm: &mut PixmapMut, r: gfx::Rect, clip: gfx::Rect, radius: f32, c: Rgb, alpha: u8) {
+    let start = r.0.max(clip.0);
+    let end = (r.0 + r.2).min(clip.0 + clip.2);
+    if end <= start {
+        return;
+    }
+    if start == r.0 && end == r.0 + r.2 {
+        if let Some(p) = gfx::rounded_rect(r.0, r.1, r.2, r.3, radius) {
+            gfx::fill_path(pm, &p, c, alpha);
+        }
+    } else {
+        gfx::fill_rect(pm, start, r.1, end - start, r.3, c, alpha);
+    }
+}
+
 fn draw_icon(pm: &mut PixmapMut, icon: Icon, cx: f32, cy: f32, s: f32, c: Rgb, alpha: u8) {
     let lw = 1.5 * s;
     let line = |pm: &mut PixmapMut, pts: &[(f32, f32)]| {
@@ -5008,6 +5436,45 @@ mod tests {
     fn an_open_menu_keeps_the_whole_window_clickable() {
         let area = click_area((44.0, 32.0, 270.0, 72.0), (358.0, 400.0), 14.0, true, true);
         assert_eq!(area, (0.0, 0.0, 358.0, 400.0));
+    }
+
+    #[test]
+    fn tabs_keep_documents_switch_and_never_close_the_last() {
+        let mut tabs = Tabs::new(vec!["one".into(), "two".into()], 0);
+        assert_eq!((tabs.len(), tabs.text.as_str()), (2, "one"));
+        tabs.select(1);
+        assert_eq!(tabs.text, "two");
+        tabs.text.push('!');
+        assert_eq!(tabs.bodies(), vec!["one".to_string(), "two!".to_string()]);
+        // Closing the active second tab opens the first.
+        assert!(tabs.close(1));
+        assert_eq!((tabs.len(), tabs.current, tabs.text.as_str()), (1, 0, "one"));
+        // The last tab has no close action.
+        assert!(!tabs.close(0));
+        assert_eq!(tabs.len(), 1);
+        tabs.add();
+        assert_eq!((tabs.len(), tabs.current, tabs.text.as_str()), (2, 1, ""));
+        // Closing a tab before the active one keeps the same document active.
+        tabs.select(1);
+        assert!(!tabs.close(0));
+        assert_eq!((tabs.len(), tabs.current, tabs.text.as_str()), (1, 0, ""));
+    }
+
+    #[test]
+    fn overflowing_tabs_scroll_and_clamp() {
+        // A 520px row in a 200px viewport has 320px to travel.
+        assert_eq!(tab_overflow(520.0, 200.0), 320.0);
+        assert_eq!(tab_overflow(120.0, 200.0), 0.0);
+        let down = MouseScrollDelta::LineDelta(0.0, -1.0);
+        assert_eq!(tab_scroll_after(0.0, &down, 1.0, 320.0), 40.0);
+        assert_eq!(tab_scroll_after(300.0, &down, 1.0, 320.0), 320.0);
+        let up = MouseScrollDelta::LineDelta(0.0, 1.0);
+        assert_eq!(tab_scroll_after(40.0, &up, 1.0, 320.0), 0.0);
+        // A horizontal trackpad swipe moves the same way.
+        let right = MouseScrollDelta::PixelDelta(PhysicalPosition::new(30.0, 0.0));
+        assert_eq!(tab_scroll_after(10.0, &right, 1.0, 320.0), 40.0);
+        // No overflow keeps the offset at zero.
+        assert_eq!(tab_scroll_after(0.0, &down, 1.0, 0.0), 0.0);
     }
 
     #[test]

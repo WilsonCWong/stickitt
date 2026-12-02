@@ -42,7 +42,7 @@ Paths are under `crates/stickit/`.
 | `src/main.rs` | CLI parsing, data-dir migration (`Stick-it` → `Stick-itt`), panic log, SQLite/config/instance bootstrap, winit event loop and OS event proxies. |
 | `src/app.rs` | Event-loop glue and the only owner of state: notes, dock, tray, toast, profiles, visibility, hotkeys, save debounce, config reload. Dispatches every `Cmd`, `DockCmd`, `TrayCmd` and global action. |
 | `src/app/shots.rs` | `--shots` scene staging and frame capture. |
-| `src/note.rs` | A note window: markdown-aware text layout, caret/selection, hit testing, menus/popovers, compact view, reminders ringing, painting. Largest module; keep layout and paint separate from `handle`. |
+| `src/note.rs` | A note window: tab strip and per-tab documents, markdown-aware text layout, caret/selection, hit testing, menus/popovers, compact view, reminders ringing, painting. Largest module; keep layout and paint separate from `handle`. |
 | `src/dock.rs` | The edge dock window: tab/trigger geometry, cards in compact/detailed/icon views, magnification, search, context menu, profiles/lists/trash UI. |
 | `src/editor.rs` | Plain-text document model (`Doc`): UTF-8 byte offsets on char boundaries, selection, undo/redo coalescing, IME. |
 | `src/markdown.rs` | Source-preserving markdown styling to per-byte bit flags and merged runs; line info; table cell/pipe parsing. |
@@ -93,9 +93,11 @@ Paths are under `crates/stickit/`.
 
 - App data lives in `%APPDATA%\Stick-itt\` (Windows) or
   `~/Library/Application Support/Stick-itt/` (macOS): `stickit.db`, `stickit.ini`, `stickit.log`.
-- SQLite is the source of truth for notes. `SCHEMA_VERSION` is currently 5; migrations are
-  append-only `if version < N` blocks in `Store::init`. Update the `SELECT`, `save_all` parameters,
-  `NoteRecord`, `Note::record` and `Note::open` together.
+- SQLite is the source of truth for notes. `SCHEMA_VERSION` is currently 6; migrations are
+  append-only `if version < N` blocks in `Store::init`. Each note's texts live in the `tabs` table
+  (`note_id`, `position`, `body`); `notes.body` and `notes.active_tab` mirror the active tab so an
+  older build can still open the note. Update the `SELECT`, `save_all` parameters, `NoteRecord`,
+  `Note::record` and `Note::open` together.
 - `Config` is generated from the `SETTINGS` table. Parsing, rendering, clamping, comments,
   defaults and legacy migration all read that table, so add a setting as one table row (plus a
   struct field) rather than hand-writing INI parsing. Unknown/invalid values keep the default.

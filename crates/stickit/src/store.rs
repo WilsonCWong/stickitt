@@ -1,14 +1,18 @@
-//! SQLite persistence: notes, the lists they belong to, profiles (named sets of active lists)
-//! and small settings. Note writes are batched into a single transaction.
+//! SQLite persistence: notes, the tabs inside them, the lists they belong to, profiles (named
+//! sets of active lists) and small settings. Note writes are batched into a single transaction.
 
 use crate::reminder::{Reminder, Repeat};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Clone, Debug)]
 pub struct NoteRecord {
     pub id: i64,
-    pub body: String,
+    /// Every tab's text, in tab-bar order. Always at least one.
+    pub tabs: Vec<String>,
+    /// Index into `tabs` of the tab the note is showing.
+    pub active_tab: usize,
     /// Outer position in physical pixels (None → let the OS place it).
     pub pos: Option<(i32, i32)>,
     /// Inner size in logical pixels.
@@ -29,6 +33,13 @@ pub struct NoteRecord {
     pub view: u8,
 }
 
+impl NoteRecord {
+    /// The active tab's text, with a safe fallback so older or damaged rows still open.
+    pub fn body(&self) -> &str {
+        self.tabs.get(self.active_tab).or_else(|| self.tabs.first()).map_or("", String::as_str)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct List {
     pub id: i64,
@@ -47,7 +58,7 @@ pub struct Store {
     conn: Connection,
 }
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 /// The list every note falls back to; it can be renamed but not deleted.
 pub const DEFAULT_LIST: i64 = 1;
 /// The profile showing every list; created on first run.
@@ -113,6 +124,20 @@ impl Store {
         if version < 5 {
             conn.execute_batch("ALTER TABLE notes ADD COLUMN view INTEGER NOT NULL DEFAULT 0;")?;
         }
+        if version < 6 {
+            // Existing notes become a single tab holding their old body. `notes.body` stays as a
+            // mirror of the active tab so a pre-tabs build can still read the note.
+            conn.execute_batch(
+                "CREATE TABLE tabs (
+                    note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    body TEXT NOT NULL,
+                    PRIMARY KEY (note_id, position)
+                 );
+                 ALTER TABLE notes ADD COLUMN active_tab INTEGER NOT NULL DEFAULT 0;
+                 INSERT INTO tabs (note_id, position, body) SELECT id, 0, body FROM notes;",
+            )?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
     }
@@ -131,45 +156,94 @@ impl Store {
 
     fn notes_where<P: rusqlite::Params>(&self, filter: &str, args: P) -> rusqlite::Result<Vec<NoteRecord>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT id, body, x, y, w, h, color, mode, zoom,
-                    reminder_due, reminder_anchor, reminder_repeat, icon, list_id, desktop, hidden, view
+            "SELECT id, x, y, w, h, color, mode, zoom,
+                    reminder_due, reminder_anchor, reminder_repeat, icon, list_id, desktop, hidden, view,
+                    active_tab, body
              FROM notes WHERE {filter}"
         ))?;
         let rows = stmt.query_map(args, |r| {
-            let x: Option<i32> = r.get(2)?;
-            let y: Option<i32> = r.get(3)?;
-            let due: Option<i64> = r.get(9)?;
-            let anchor: Option<i64> = r.get(10)?;
-            let repeat: Option<String> = r.get(11)?;
+            let x: Option<i32> = r.get(1)?;
+            let y: Option<i32> = r.get(2)?;
+            let due: Option<i64> = r.get(8)?;
+            let anchor: Option<i64> = r.get(9)?;
+            let repeat: Option<String> = r.get(10)?;
             Ok(NoteRecord {
                 id: r.get(0)?,
-                body: r.get(1)?,
+                // Fallback for a row written by a pre-tabs build after the migration.
+                tabs: vec![r.get(17)?],
+                active_tab: r.get::<_, i64>(16)? as usize,
                 pos: x.zip(y),
-                size: (r.get(4)?, r.get(5)?),
-                color: r.get(6)?,
-                mode: r.get(7)?,
-                zoom: r.get(8)?,
+                size: (r.get(3)?, r.get(4)?),
+                color: r.get(5)?,
+                mode: r.get(6)?,
+                zoom: r.get(7)?,
                 reminder: due.map(|due| Reminder {
                     due,
                     anchor: anchor.unwrap_or(due),
                     repeat: Repeat::decode(repeat.as_deref().unwrap_or("")),
                 }),
-                icon: r.get(12)?,
-                list: r.get(13)?,
-                desktop: r.get(14)?,
-                hidden: r.get(15)?,
-                view: r.get(16)?,
+                icon: r.get(11)?,
+                list: r.get(12)?,
+                desktop: r.get(13)?,
+                hidden: r.get(14)?,
+                view: r.get(15)?,
             })
         })?;
-        rows.collect()
+        let mut recs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.attach_tabs(&mut recs)?;
+        Ok(recs)
+    }
+
+    /// Loads every note's tab bodies in one query, so opening a large note set is still cheap.
+    fn attach_tabs(&self, recs: &mut [NoteRecord]) -> rusqlite::Result<()> {
+        if recs.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = self.conn.prepare("SELECT note_id, body FROM tabs ORDER BY note_id, position")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        let mut by_note: HashMap<i64, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (id, body) = row?;
+            by_note.entry(id).or_default().push(body);
+        }
+        for rec in recs {
+            if let Some(tabs) = by_note.remove(&rec.id) {
+                rec.tabs = tabs;
+            }
+            if rec.tabs.is_empty() {
+                rec.tabs.push(String::new());
+            }
+            rec.active_tab = rec.active_tab.min(rec.tabs.len() - 1);
+        }
+        Ok(())
     }
 
     pub fn insert(&self, rec: &NoteRecord) -> rusqlite::Result<i64> {
-        self.conn.execute(
-            "INSERT INTO notes (body, w, h, color, mode, zoom, icon, list_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![rec.body, rec.size.0, rec.size.1, rec.color, rec.mode, rec.zoom, rec.icon, rec.list],
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO notes (body, active_tab, w, h, color, mode, zoom, icon, list_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                rec.body(),
+                rec.active_tab as i64,
+                rec.size.0,
+                rec.size.1,
+                rec.color,
+                rec.mode,
+                rec.zoom,
+                rec.icon,
+                rec.list
+            ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        {
+            let mut stmt = tx.prepare_cached("INSERT INTO tabs (note_id, position, body) VALUES (?1, ?2, ?3)")?;
+            for (position, body) in rec.tabs.iter().enumerate() {
+                stmt.execute(params![id, position as i64, body])?;
+            }
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn save_all<'a>(&mut self, recs: impl IntoIterator<Item = &'a NoteRecord>) -> rusqlite::Result<()> {
@@ -178,14 +252,19 @@ impl Store {
             let mut stmt = tx.prepare_cached(
                 "UPDATE notes SET body=?2, x=?3, y=?4, w=?5, h=?6, color=?7, mode=?8, zoom=?9,
                     reminder_due=?10, reminder_anchor=?11, reminder_repeat=?12, icon=?13, list_id=?14,
-                    desktop=COALESCE(?15, desktop), hidden=?16, view=?17, updated_at=unixepoch()
+                    desktop=COALESCE(?15, desktop), hidden=?16, view=?17, active_tab=?18, updated_at=unixepoch()
                  WHERE id=?1",
             )?;
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO tabs (note_id, position, body) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(note_id, position) DO UPDATE SET body=excluded.body",
+            )?;
+            let mut trim = tx.prepare_cached("DELETE FROM tabs WHERE note_id=?1 AND position>=?2")?;
             for r in recs {
                 let rem = r.reminder.as_ref();
                 stmt.execute(params![
                     r.id,
-                    r.body,
+                    r.body(),
                     r.pos.map(|p| p.0),
                     r.pos.map(|p| p.1),
                     r.size.0,
@@ -201,7 +280,12 @@ impl Store {
                     r.desktop,
                     r.hidden,
                     r.view,
+                    r.active_tab as i64,
                 ])?;
+                for (position, body) in r.tabs.iter().enumerate() {
+                    upsert.execute(params![r.id, position as i64, body])?;
+                }
+                trim.execute(params![r.id, r.tabs.len() as i64])?;
             }
         }
         tx.commit()
@@ -387,7 +471,8 @@ mod tests {
     fn note() -> NoteRecord {
         NoteRecord {
             id: 0,
-            body: "hi".into(),
+            tabs: vec!["hi".into()],
+            active_tab: 0,
             pos: None,
             size: (260.0, 240.0),
             color: 2,
@@ -412,6 +497,8 @@ mod tests {
         rec.desktop = Some("{A}".into());
         rec.hidden = true;
         rec.view = 1;
+        rec.tabs = vec!["first".into(), "second".into(), "third".into()];
+        rec.active_tab = 1;
         store.save_all([&rec]).unwrap();
         // A save without a known desktop keeps the stored one.
         rec.desktop = None;
@@ -422,10 +509,61 @@ mod tests {
         assert_eq!(loaded[0].reminder, rec.reminder);
         assert_eq!(loaded[0].icon, "📌");
         assert_eq!(loaded[0].desktop.as_deref(), Some("{A}"));
+        assert_eq!(loaded[0].tabs, rec.tabs);
+        assert_eq!(loaded[0].active_tab, 1);
+        assert_eq!(loaded[0].body(), "second");
         assert!(loaded[0].hidden);
         assert_eq!(loaded[0].view, 1);
         store.trash(rec.id).unwrap();
         assert_eq!(store.count().unwrap(), 0);
+    }
+
+    #[test]
+    fn migration_turns_old_notes_into_one_tab() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE notes (
+                id INTEGER PRIMARY KEY,
+                body TEXT NOT NULL DEFAULT '',
+                x INTEGER, y INTEGER, w REAL NOT NULL, h REAL NOT NULL,
+                color INTEGER NOT NULL DEFAULT 0,
+                mode INTEGER NOT NULL DEFAULT 0,
+                zoom INTEGER NOT NULL DEFAULT 100,
+                reminder_due INTEGER, reminder_anchor INTEGER, reminder_repeat TEXT,
+                deleted_at INTEGER,
+                created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                icon TEXT NOT NULL DEFAULT '',
+                list_id INTEGER NOT NULL DEFAULT 1,
+                desktop TEXT,
+                hidden INTEGER NOT NULL DEFAULT 0,
+                view INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT INTO notes (body, w, h) VALUES ('old text', 260, 240);
+             PRAGMA user_version=5;",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].tabs, vec!["old text"]);
+        assert_eq!(loaded[0].active_tab, 0);
+    }
+
+    #[test]
+    fn closing_a_tab_persists_the_remaining_ones() {
+        let mut store = Store::in_memory().unwrap();
+        let mut rec = note();
+        rec.id = store.insert(&rec).unwrap();
+        rec.tabs = vec!["a".into(), "b".into(), "c".into()];
+        rec.active_tab = 2;
+        store.save_all([&rec]).unwrap();
+        rec.tabs.truncate(1);
+        rec.active_tab = 0;
+        store.save_all([&rec]).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded[0].tabs, vec!["a"]);
+        assert_eq!(loaded[0].active_tab, 0);
     }
 
     #[test]

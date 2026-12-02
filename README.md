@@ -19,6 +19,8 @@ https://github.com/user-attachments/assets/bf5d8cbe-f5dd-40eb-b00d-9b7fa28c3267
 
 - **Markdown notes** with live preview: headings, to-dos, lists, quotes, code and links. Type
   `/` for blocks and `:fire:` for emoji.
+- **Tabs** in every note: add one with **+** under the top bar, close one with its ×, and scroll
+  the wheel over the bar when the titles overflow.
 - **Edge dock**: a slim tab on the screen edge that slides out every note, with search, lists
   and profiles.
 - **Reminders**: pick a day, time and repeat, or type `@3pm`, `@fri 9am` or `@daily 8am`.
@@ -67,6 +69,12 @@ Write in Markdown and it formats as you type: `#` headings, `- [ ]` to-dos, `-` 
 quotes, `` ` `` code and links. Type `/` at the start of a line for a menu of blocks, and
 `:name:` for an emoji. Click a to-do's box (or press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>) to tick it.
 <kbd>Ctrl</kbd>+<kbd>=</kbd> and <kbd>Ctrl</kbd>+<kbd>-</kbd> zoom the text.
+
+Every note has a tab bar under its top strip. Click **+** at the right end to add a tab; each
+tab is its own Markdown document, titled by its first line. Click a tab to switch to it, and its
+× to close it — the × is hidden while the note has only one tab. When the tabs don't fit, put the
+pointer over the bar and use the scroll wheel to move them horizontally; the **+** button stays
+at the end.
 
 Select text and a toolbar appears over it: **B**old, *I*talic, ~~S~~trikethrough, `</>` code,
 🔗 link, and a colour menu with two rows, as in Notion: the text's **colour** and its
