@@ -111,6 +111,8 @@ pub struct NoteStyle {
     pub padding: f32,
     pub bottom_padding: f32,
     pub radius: f32,
+    /// An installed font family; empty = the platform's system UI font.
+    pub font_family: String,
     pub font_size: f32,
     /// Line height as a multiple of the font size.
     pub line_height: f32,
@@ -267,6 +269,7 @@ impl Default for NoteStyle {
             padding: 20.0,
             bottom_padding: 16.0,
             radius: 18.0,
+            font_family: String::new(),
             font_size: 14.5,
             line_height: 1.5,
             shadow: 1.0,
@@ -575,6 +578,18 @@ const SETTINGS: &[Setting] = &[
     num_setting!("notes", "padding", 4.0, 60.0, notes.padding, "space left and right of the text"),
     num_setting!("notes", "bottom_padding", 0.0, 60.0, notes.bottom_padding, ""),
     num_setting!("notes", "radius", 0.0, 40.0, notes.radius, "corner radius"),
+    Setting {
+        section: "notes",
+        key: "font_family",
+        doc: "auto = the system UI font; or an installed family (Segoe UI, Helvetica Neue...)",
+        get: |c| {
+            if c.notes.font_family.is_empty() { "auto".into() } else { c.notes.font_family.clone() }
+        },
+        set: |c, v| {
+            let v = v.trim();
+            c.notes.font_family = if v.eq_ignore_ascii_case("auto") { String::new() } else { v.to_string() };
+        },
+    },
     num_setting!("notes", "font_size", 9.0, 32.0, notes.font_size, ""),
     num_setting!("notes", "line_height", 1.0, 2.5, notes.line_height, "multiple of the font size"),
     num_setting!("notes", "shadow", 0.0, 2.0, notes.shadow, "0 = none, 2 = strong"),
@@ -1270,6 +1285,16 @@ mod tests {
         let cfg = Config::parse("[notes.fade]\nafter = 0\nopacity = 3\nwhich = sometimes\n");
         assert_eq!((cfg.notes.fade.after, cfg.notes.fade.opacity, cfg.notes.fade.which), (1.0, 1.0, FadeWhich::OnTop));
         assert_eq!(Config::parse("[notes.fade]\nwhich = On-Top\n").notes.fade.which, FadeWhich::OnTop);
+    }
+
+    #[test]
+    fn font_family_is_auto_or_a_name() {
+        assert_eq!(Config::defaults().notes.font_family, "");
+        let cfg = Config::parse("[notes]\nfont_family = Segoe UI\n");
+        assert_eq!(cfg.notes.font_family, "Segoe UI");
+        assert_eq!(Config::parse(&cfg.render()).notes.font_family, "Segoe UI", "survives a rewrite");
+        assert_eq!(Config::parse("[notes]\nfont_family = AUTO\n").notes.font_family, "");
+        assert_eq!(Config::parse(&Config::defaults().render()).notes.font_family, "", "auto is the default");
     }
 
     #[test]

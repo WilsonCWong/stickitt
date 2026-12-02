@@ -4339,6 +4339,18 @@ impl Note {
         }
     }
 
+    /// The app's text font changed: every shaped line refers to the old font database, so
+    /// drop the shaping (and the measured table cells) and lay the text out again.
+    pub fn refresh_font(&mut self) {
+        for i in 0..self.buffer.lines.len() {
+            self.free_line(i);
+            self.line_heights[i] = None;
+        }
+        self.cell_widths.clear();
+        self.layout_dirty = true;
+        self.needs_paint = true;
+    }
+
     pub fn set_style(&mut self, st: &NoteStyle) {
         self.view_dirty |= self.collapsed();
         if *st != self.st {

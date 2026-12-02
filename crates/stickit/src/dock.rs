@@ -478,6 +478,11 @@ impl Dock {
         }
     }
 
+    /// The app's text font changed: shape the labels again at the next paint.
+    pub fn refresh_font(&mut self) {
+        self.needs_paint = true;
+    }
+
     /// While the app is idle: free the window's pixel buffer (made again at the next paint).
     pub fn trim(&mut self) {
         self.surface.trim();

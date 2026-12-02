@@ -333,6 +333,7 @@ width         = 220
 | Key                          | Default     |                                                                                                     |
 | ---------------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
 | `default_color`              | `cycle`     | Colour of new notes: `cycle`, `random`, a name (`lavender`, `cobalt`, `yellow`…) or a hue `0`–`359` |
+| `font_family`                | `auto`      | Any installed family (`Segoe UI`, `Helvetica Neue`, `Inter`…); `auto` follows the system UI font |
 | `font_size`                  | `14.5`      |                                                                                                     |
 | `line_height`                | `1.5`       | Multiple of the font size                                                                           |
 | `icon_position`              | `bar`       | `bar`: small, in the top strip; `page`: large, above the text                                       |

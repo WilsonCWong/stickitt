@@ -141,10 +141,11 @@ pub struct App {
 impl App {
     pub fn new(store: Store, bench: Option<Bench>, shots: Option<Shots>, config: Config) -> Self {
         crate::theme::set_appearance(config.general.theme);
+        let font_family = config.notes.font_family.clone();
         let active_profile = store.setting("profile").and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_PROFILE);
         let mut app = Self {
             shared: Shared {
-                fonts: font_system(),
+                fonts: font_system(&font_family),
                 swash: SwashCache::new(),
                 clipboard: arboard::Clipboard::new().ok(),
                 config,
@@ -532,17 +533,31 @@ impl App {
 
     /// Re-reads stickit.ini if it changed and applies it everywhere.
     fn reload_config(&mut self) {
+        let previous_font = self.shared.config.notes.font_family.clone();
         if !self.shared.config.reload_if_changed() {
             return;
+        }
+        let font_changed = previous_font != self.shared.config.notes.font_family;
+        if font_changed {
+            // Shape runs are cached by `Family::SansSerif`, not by the family it resolves to,
+            // so a new database is how the old glyphs stop being reused.
+            self.shared.fonts = font_system(&self.shared.config.notes.font_family);
+            self.shared.swash = SwashCache::new();
         }
         crate::theme::set_appearance(self.shared.config.general.theme);
         let style = self.dock_style();
         if let Some(dock) = self.dock.as_mut() {
             dock.set_style(style);
             dock.refresh_theme();
+            if font_changed {
+                dock.refresh_font();
+            }
         }
         if let Some(toast) = self.toast.as_mut() {
             toast.refresh_theme();
+            if font_changed {
+                toast.needs_paint = true;
+            }
         }
         let notes = self.shared.config.notes.clone();
         let taskbar = self.shared.config.per_desktop_notes();
@@ -550,6 +565,9 @@ impl App {
             n.set_style(&notes);
             n.set_taskbar(taskbar);
             n.refresh_theme();
+            if font_changed {
+                n.refresh_font();
+            }
         }
         self.reload_model();
         self.register_hotkeys();
@@ -1196,25 +1214,52 @@ fn trace(file: &mut Option<std::fs::File>, what: &str, since: Instant) {
 }
 
 /// System fonts with platform UI families as the generic sans/mono defaults.
-fn font_system() -> FontSystem {
+fn font_system(font_family: &str) -> FontSystem {
     let mut fonts = FontSystem::new();
+    let mono: &[&str] = if cfg!(windows) {
+        &["Cascadia Mono", "Consolas"]
+    } else if cfg!(target_os = "macos") {
+        &["SF Mono", "Menlo"]
+    } else {
+        &["Noto Sans Mono", "DejaVu Sans Mono"]
+    };
     let db = fonts.db_mut();
     let has =
         |db: &cosmic_text::fontdb::Database, name: &str| db.faces().any(|f| f.families.iter().any(|(n, _)| n == name));
-    let (sans, mono): (&[&str], &[&str]) = if cfg!(windows) {
-        (&["Segoe UI Variable", "Segoe UI"], &["Cascadia Mono", "Consolas"])
-    } else if cfg!(target_os = "macos") {
-        (&["Helvetica Neue"], &["SF Mono", "Menlo"])
-    } else {
-        (&["Noto Sans", "DejaVu Sans"], &["Noto Sans Mono", "DejaVu Sans Mono"])
-    };
-    if let Some(f) = sans.iter().find(|f| has(db, f)) {
-        db.set_sans_serif_family(*f);
-    }
     if let Some(f) = mono.iter().find(|f| has(db, f)) {
         db.set_monospace_family(*f);
     }
+    set_sans_family(&mut fonts, font_family);
     fonts
+}
+
+/// Points the generic sans family at `requested` when it is installed (matched
+/// case-insensitively), otherwise at the platform's preferred UI font. Note text, titles and
+/// menus all ask for `Family::SansSerif`, so one family covers the app.
+fn set_sans_family(fonts: &mut FontSystem, requested: &str) {
+    let platform: &[&str] = if cfg!(windows) {
+        &["Segoe UI Variable", "Segoe UI"]
+    } else if cfg!(target_os = "macos") {
+        &["Helvetica Neue"]
+    } else {
+        &["Noto Sans", "DejaVu Sans"]
+    };
+    let db = fonts.db_mut();
+    let installed = |name: &str| {
+        db.faces()
+            .flat_map(|f| f.families.iter())
+            .map(|(family, _)| family)
+            .find(|family| family.eq_ignore_ascii_case(name))
+            .cloned()
+    };
+    let wanted = requested.trim();
+    let configured = (!wanted.is_empty()).then(|| installed(wanted)).flatten();
+    if !wanted.is_empty() && configured.is_none() {
+        eprintln!("stickit: font_family {wanted:?} is not installed; using the system font");
+    }
+    if let Some(family) = configured.or_else(|| platform.iter().find_map(|name| installed(name))) {
+        db.set_sans_serif_family(family);
+    }
 }
 
 #[cfg(test)]
