@@ -6,10 +6,10 @@
 use crate::config::{Config, GlobalAction};
 use crate::desktops::Desktops;
 use crate::dock::{Dock, DockCmd, DockItem, DockModel, MonitorRef, View};
-use crate::note::{title_of, Cmd, Note, Shared, DEFAULT_SIZE};
+use crate::note::{title_of, ClosedTab, Cmd, Note, Shared, DEFAULT_SIZE};
 use crate::store::{NoteRecord, Profile, Store, DEFAULT_LIST, DEFAULT_PROFILE};
 use crate::surface;
-use crate::toast::{Toast, ToastCmd};
+use crate::toast::{Toast, ToastCmd, Undo};
 use crate::tray::{Hints, Tray, TrayCmd};
 use chrono::Local;
 use cosmic_text::{FontSystem, SwashCache};
@@ -203,14 +203,47 @@ impl App {
     /// already showing.
     fn offer_undo(&mut self, el: &ActiveEventLoop, id: i64, monitor: Option<winit::monitor::MonitorHandle>) {
         match self.toast.as_mut().filter(|t| !t.closed()) {
-            Some(t) => t.add(id),
+            Some(t) => t.add_note(id),
             None => {
                 let Some(ctx) = self.ctx.as_ref() else { return };
                 let show_for = Duration::from_secs_f32(self.shared.config.general.undo_seconds);
+                let undo = Undo { notes: vec![id], tabs: Vec::new() };
                 self.toast =
-                    Toast::open(el, ctx, monitor, id, show_for).map_err(|e| eprintln!("stickit: no toast: {e}")).ok();
+                    Toast::open(el, ctx, monitor, undo, show_for).map_err(|e| eprintln!("stickit: no toast: {e}")).ok();
             }
         }
+    }
+
+    /// Shows the "Tab closed · Undo" toast for a tab closed in one of the notes, or adds it to
+    /// the one already showing.
+    fn offer_tab_undo(&mut self, el: &ActiveEventLoop, tab: ClosedTab, monitor: Option<winit::monitor::MonitorHandle>) {
+        match self.toast.as_mut().filter(|t| !t.closed()) {
+            Some(t) => t.add_tab(tab),
+            None => {
+                let Some(ctx) = self.ctx.as_ref() else { return };
+                let show_for = Duration::from_secs_f32(self.shared.config.general.undo_seconds);
+                let undo = Undo { notes: Vec::new(), tabs: vec![tab] };
+                self.toast =
+                    Toast::open(el, ctx, monitor, undo, show_for).map_err(|e| eprintln!("stickit: no toast: {e}")).ok();
+            }
+        }
+    }
+
+    /// Undo from the toast: notes come back from the trash, tabs go back into their notes.
+    fn undo(&mut self, el: &ActiveEventLoop, undo: Undo) {
+        if !undo.notes.is_empty() {
+            self.restore(el, &undo.notes);
+        }
+        if undo.tabs.is_empty() {
+            return;
+        }
+        // Newest first: each index counted the tabs open when that close happened.
+        for tab in undo.tabs.into_iter().rev() {
+            if let Some(note) = self.notes.values_mut().find(|n| n.id == tab.note && !n.closing) {
+                note.restore_tab(tab.index, tab.body);
+            }
+        }
+        self.dock_stale = true;
     }
 
     fn active_lists(&self) -> Vec<i64> {
@@ -480,6 +513,10 @@ impl App {
             Cmd::Quit => {
                 self.flush();
                 el.exit();
+            }
+            Cmd::TabClosed(tab) => {
+                let monitor = self.notes.get(&from).and_then(|n| n.window.current_monitor());
+                self.offer_tab_undo(el, tab, monitor);
             }
             Cmd::OpenSettings => self.open_settings(),
         }
@@ -968,8 +1005,8 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         if let Some(toast) = self.toast.as_mut().filter(|t| t.window.id() == id) {
-            if let Some(ToastCmd::Undo(ids)) = toast.handle(&event) {
-                self.restore(el, &ids);
+            if let Some(ToastCmd::Undo(undo)) = toast.handle(&event) {
+                self.undo(el, undo);
             }
             return;
         }

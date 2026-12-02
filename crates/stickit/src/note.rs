@@ -124,6 +124,15 @@ enum Action {
     Colors,
 }
 
+/// A tab that was just closed, enough to put it back where it was. The app keeps it until the
+/// undo toast goes away; restoring several goes newest first, because each index counted the
+/// tabs still open when that close happened.
+pub struct ClosedTab {
+    pub note: i64,
+    pub index: usize,
+    pub body: String,
+}
+
 /// Requests from a note that only the app can fulfil.
 pub enum Cmd {
     NewNote,
@@ -138,6 +147,8 @@ pub enum Cmd {
     /// A click on the note's shadow, outside its card, at this screen point (physical): it is
     /// meant for the note under it (notes' shadows overlap when they sit close together).
     PassClick(i32, i32),
+    /// A tab was closed with its ×; offer Undo.
+    TabClosed(ClosedTab),
 }
 
 pub struct Shared {
@@ -261,6 +272,14 @@ impl Tabs {
     fn add(&mut self) {
         self.docs.push(Doc::new(String::new()));
         self.current = self.docs.len() - 1;
+        self.reveal = true;
+    }
+
+    /// Puts a closed tab back, making it active.
+    fn insert_doc(&mut self, index: usize, body: String) {
+        let at = index.min(self.docs.len());
+        self.docs.insert(at, Doc::new(body));
+        self.current = at;
         self.reveal = true;
     }
 
@@ -1711,10 +1730,11 @@ impl Note {
         self.window.focus_window();
     }
 
-    fn close_tab(&mut self, index: usize) {
-        if self.doc.len() <= 1 {
-            return;
+    fn close_tab(&mut self, index: usize) -> Option<ClosedTab> {
+        if self.doc.len() <= 1 || index >= self.doc.len() {
+            return None;
         }
+        let body = self.doc.docs[index].text.clone();
         if index == self.doc.current {
             self.doc.preedit = None;
         }
@@ -1727,14 +1747,27 @@ impl Note {
             self.needs_paint = true;
             self.dirty = true;
         }
+        Some(ClosedTab { note: self.id, index, body })
     }
 
-    fn tab_click(&mut self, hit: TabHit) {
+    /// Puts a tab back where it was before it was closed with ×.
+    pub fn restore_tab(&mut self, index: usize, body: String) {
+        self.doc.insert_doc(index, body);
+        self.tab_changed();
+    }
+
+    fn tab_click(&mut self, hit: TabHit, shared: &Shared) -> Option<Cmd> {
         match hit {
             TabHit::Select(i) => self.select_tab(i),
-            TabHit::Close(i) => self.close_tab(i),
+            TabHit::Close(i) => {
+                let closed = self.close_tab(i)?;
+                if shared.config.notes.tab_undo {
+                    return Some(Cmd::TabClosed(closed));
+                }
+            }
             TabHit::New => self.add_tab(),
         }
+        None
     }
 
     /// Doc offset under a buffer-space point.
@@ -4062,10 +4095,7 @@ impl Note {
         }
         match zone {
             Zone::Outside => return self.screen_point().map(|(x, y)| Cmd::PassClick(x, y)),
-            Zone::Tab(hit) => {
-                self.tab_click(hit);
-                return None;
-            }
+            Zone::Tab(hit) => return self.tab_click(hit, shared),
             Zone::TabBar => return None,
             Zone::Popover => {
                 let hit = self.pop_hits.iter().find(|(r, _)| contains(*r, x as f32, y as f32)).map(|(_, h)| *h);
@@ -5459,6 +5489,20 @@ mod tests {
         tabs.select(1);
         assert!(!tabs.close(0));
         assert_eq!((tabs.len(), tabs.current, tabs.text.as_str()), (1, 0, ""));
+    }
+
+    #[test]
+    fn a_closed_tab_goes_back_where_it_was() {
+        let mut tabs = Tabs::new(vec!["one".into(), "two".into(), "three".into()], 0);
+        tabs.select(1);
+        assert!(tabs.close(1));
+        assert_eq!(tabs.bodies(), vec!["one".to_string(), "three".to_string()]);
+        tabs.insert_doc(1, "two".into());
+        assert_eq!(tabs.bodies(), vec!["one".to_string(), "two".to_string(), "three".to_string()]);
+        assert_eq!((tabs.current, tabs.text.as_str()), (1, "two"), "the restored tab is selected");
+        // An index past the end appends.
+        tabs.insert_doc(99, "four".into());
+        assert_eq!(tabs.bodies().last().map(String::as_str), Some("four"));
     }
 
     #[test]

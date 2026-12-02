@@ -128,6 +128,8 @@ pub struct NoteStyle {
     pub fade: FadeStyle,
     /// + buttons on a table's edges to add a row or a column (the row and column menus do it too).
     pub table_buttons: bool,
+    /// Show the "Tab closed · Undo" toast when a tab is closed with its ×.
+    pub tab_undo: bool,
 }
 
 /// The colour a new note gets.
@@ -275,6 +277,7 @@ impl Default for NoteStyle {
             compact: CompactStyle::default(),
             fade: FadeStyle::default(),
             table_buttons: false,
+            tab_undo: true,
         }
     }
 }
@@ -624,6 +627,13 @@ const SETTINGS: &[Setting] = &[
         get: |c| c.notes.table_buttons.to_string(),
         set: |c, v| c.notes.table_buttons = flag(v).unwrap_or(c.notes.table_buttons),
     },
+    Setting {
+        section: "notes",
+        key: "tab_undo",
+        doc: "show the \"Tab closed - Undo\" toast when a tab is closed",
+        get: |c| c.notes.tab_undo.to_string(),
+        set: |c, v| c.notes.tab_undo = flag(v).unwrap_or(c.notes.tab_undo),
+    },
     // [notes.compact]
     num_setting!("notes.compact", "height", 24.0, 80.0, notes.compact.height, "height of the one-line note"),
     num_setting!("notes.compact", "min_width", 60.0, 1000.0, notes.compact.min_width, "narrowest it gets"),
@@ -874,7 +884,7 @@ const SETTINGS: &[Setting] = &[
         2.0,
         60.0,
         general.undo_seconds,
-        "how long the \"Note deleted - Undo\" toast stays"
+        "how long the undo toast stays"
     ),
     // [reminders]
     Setting {
@@ -1319,6 +1329,15 @@ mod tests {
         assert_eq!(Config::parse(&cfg.render()).general.file_manager, FileManager::OneCommander, "survives a rewrite");
         // Unknown names keep the default.
         assert_eq!(Config::parse("[general]\nfile_manager = dolphin\n").general.file_manager, FileManager::Default);
+    }
+
+    #[test]
+    fn tab_undo_is_on_by_default_and_survives_a_rewrite() {
+        assert!(Config::defaults().notes.tab_undo);
+        let cfg = Config::parse("[notes]\ntab_undo = off\n");
+        assert!(!cfg.notes.tab_undo);
+        assert!(!Config::parse(&cfg.render()).notes.tab_undo, "survives a rewrite");
+        assert!(Config::parse("[notes]\ntab_undo = maybe\n").notes.tab_undo, "unknown keeps the default");
     }
 
     #[test]

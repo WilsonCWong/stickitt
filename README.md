@@ -72,9 +72,10 @@ quotes, `` ` `` code and links. Type `/` at the start of a line for a menu of bl
 
 Every note has a tab bar under its top strip. Click **+** at the right end to add a tab; each
 tab is its own Markdown document, titled by its first line. Click a tab to switch to it, and its
-× to close it — the × is hidden while the note has only one tab. When the tabs don't fit, put the
-pointer over the bar and use the scroll wheel to move them horizontally; the **+** button stays
-at the end.
+× to close it — the × is hidden while the note has only one tab. Closing a tab shows a short
+**Undo** toast; turn that off with `tab_undo = false` in `[notes]`. When the tabs don't fit, put
+the pointer over the bar and use the scroll wheel to move them horizontally; the **+** button
+stays at the end.
 
 Select text and a toolbar appears over it: **B**old, *I*talic, ~~S~~trikethrough, `</>` code,
 🔗 link, and a colour menu with two rows, as in Notion: the text's **colour** and its
@@ -306,7 +307,7 @@ width         = 220
 | `paste_paths_as_links` | `true` | Pasting a file or folder path makes a link to it |
 | `file_manager` | `default` | Windows: app folder links open in: `default` (File Explorer) or `onecommander` |
 | `trash_days` | `30` | Days a deleted note stays in the trash |
-| `undo_seconds` | `6` | How long the "Note deleted · Undo" toast stays |
+| `undo_seconds` | `6` | How long the undo toast stays |
 
 </details>
 
@@ -330,6 +331,7 @@ width         = 220
 | `opacity` | `1` | How see-through every note is, `0.05`–`1` |
 | `appear_scale` | `0.97` | Size a note grows from as it appears; `1` fades only |
 | `table_buttons` | `false` | **+** buttons on a table's edges to add a row or a column |
+| `tab_undo` | `true` | Show the "Tab closed · Undo" toast when you close a tab |
 
 Colour names: Yellow, Pink, Blue, Green, Purple, Gray, Orange, Red, Brown, Teal, Sky, Indigo,
 Violet, Rose, Amber, Lime, Mint, Slate, Cobalt, Grape, Aqua, Lavender.

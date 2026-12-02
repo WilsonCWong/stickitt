@@ -4,7 +4,7 @@
 
 use crate::gfx::{self, Clip};
 use crate::motion::{Feel, Motion};
-use crate::note::{label_width, small_label, Shared};
+use crate::note::{label_width, small_label, ClosedTab, Shared};
 use crate::surface::{self, Surface};
 use crate::theme::{self, Rgb};
 use cosmic_text::Weight;
@@ -30,15 +30,24 @@ const BOTTOM: f32 = 72.0;
 const LINGER: Duration = Duration::from_millis(2500);
 const FRAME: Duration = Duration::from_millis(16);
 
+/// What Undo brings back.
+#[derive(Default)]
+pub struct Undo {
+    /// Restored from the trash, in database order.
+    pub notes: Vec<i64>,
+    /// Put back into their note, newest first.
+    pub tabs: Vec<ClosedTab>,
+}
+
 pub enum ToastCmd {
-    /// Restore these notes (database ids).
-    Undo(Vec<i64>),
+    Undo(Undo),
 }
 
 pub struct Toast {
     pub window: Rc<Window>,
     surface: Surface,
     notes: Vec<i64>,
+    tabs: Vec<ClosedTab>,
     /// 0 = gone, 1 = up.
     shown: Motion,
     until: Instant,
@@ -66,7 +75,7 @@ impl Toast {
         el: &ActiveEventLoop,
         ctx: &surface::Context,
         monitor: Option<MonitorHandle>,
-        note: i64,
+        undo: Undo,
         show_for: Duration,
     ) -> Result<Toast, Box<dyn Error>> {
         let mon = monitor.or_else(|| el.primary_monitor()).ok_or("no monitor")?;
@@ -99,7 +108,8 @@ impl Toast {
         let toast = Toast {
             window,
             surface,
-            notes: vec![note],
+            notes: undo.notes,
+            tabs: undo.tabs,
             shown,
             until: Instant::now() + show_for,
             show_for,
@@ -119,8 +129,18 @@ impl Toast {
     }
 
     /// Another note deleted while this is up: it joins the undo.
-    pub fn add(&mut self, note: i64) {
+    pub fn add_note(&mut self, note: i64) {
         self.notes.push(note);
+        self.bump();
+    }
+
+    /// Another tab closed while this is up: it joins the undo.
+    pub fn add_tab(&mut self, tab: ClosedTab) {
+        self.tabs.push(tab);
+        self.bump();
+    }
+
+    fn bump(&mut self) {
         self.until = Instant::now() + self.show_for;
         self.dismissed = false;
         self.shown.to(1.0);
@@ -180,7 +200,9 @@ impl Toast {
                 let undo = self.hover_undo;
                 self.dismiss();
                 if undo {
-                    return Some(ToastCmd::Undo(std::mem::take(&mut self.notes)));
+                    let notes = std::mem::take(&mut self.notes);
+                    let tabs = std::mem::take(&mut self.tabs);
+                    return Some(ToastCmd::Undo(Undo { notes, tabs }));
                 }
             }
             WindowEvent::ThemeChanged(theme) => {
@@ -232,9 +254,14 @@ impl Toast {
         } else {
             (Rgb(0x25, 0x25, 0x28), theme::WHITE, Rgb(0x7F, 0xB0, 0xFF))
         };
-        let text = match self.notes.len() {
-            0 | 1 => "Note deleted".to_string(),
-            n => format!("{n} notes deleted"),
+        let text = match (self.notes.len(), self.tabs.len()) {
+            (0, 0) => String::new(),
+            (0, 1) => "Tab closed".to_string(),
+            (0, n) => format!("{n} tabs closed"),
+            (1, 0) => "Note deleted".to_string(),
+            (n, 0) => format!("{n} notes deleted"),
+            (1, 1) => "Note and tab closed".to_string(),
+            _ => "Notes and tabs closed".to_string(),
         };
         let fonts = &mut shared.fonts;
         let label = small_label(fonts, &text, 13.0 * s, Weight::MEDIUM);
