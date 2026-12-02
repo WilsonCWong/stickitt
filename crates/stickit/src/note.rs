@@ -4748,8 +4748,9 @@ impl Note {
             0.0
         };
         let chrome = self.chrome.value().clamp(0.0, 1.0);
+        let bar_chrome = if self.st.always_show_controls { 1.0 } else { chrome };
         let opacity = self.alpha();
-        let fade = |item: &BarItem, alpha: u8| if item.fade { (alpha as f32 * chrome) as u8 } else { alpha };
+        let fade = |item: &BarItem, alpha: u8| if item.fade { (alpha as f32 * bar_chrome) as u8 } else { alpha };
         let buffer = &mut self.buffer;
         let (fonts, swash) = (&mut shared.fonts, &mut shared.swash);
 

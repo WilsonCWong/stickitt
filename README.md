@@ -114,7 +114,8 @@ Write tables in the usual Markdown way, or pick **Table** from the `/` menu.
 | Brightline | **Won**  | $61k  |
 ```
 
-Hover a note to show its controls along the top:
+Hover a note to show its controls along the top, or set `always_show_controls = true` in
+`[notes]` to keep them visible:
 
 | Control | What it does |
 |---|---|
@@ -320,6 +321,7 @@ width         = 220
 | `icon_position` | `bar` | `bar`: small, in the top strip; `page`: large, above the text |
 | `icon_size` | `18` | |
 | `top_bar` | `38` | Height of the top strip (icon, reminder, controls) |
+| `always_show_controls` | `false` | Keep the icon, reminder and controls along the top visible when not hovered |
 | `gap` | `2` | Space between the top strip and the text |
 | `padding` / `bottom_padding` | `20` / `16` | Space around the text |
 | `radius` | `18` | Corner radius |

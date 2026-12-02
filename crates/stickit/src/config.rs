@@ -104,6 +104,8 @@ pub struct NoteStyle {
     pub icon_size: f32,
     /// Height of the top strip that holds the icon, reminder and hover controls.
     pub top_bar: f32,
+    /// Keep the top strip's controls visible even while the pointer is away.
+    pub always_show_controls: bool,
     /// Space between the top strip (or page icon) and the text.
     pub gap: f32,
     pub padding: f32,
@@ -258,6 +260,7 @@ impl Default for NoteStyle {
             icon_position: IconPosition::Bar,
             icon_size: 18.0,
             top_bar: 38.0,
+            always_show_controls: false,
             gap: 2.0,
             padding: 20.0,
             bottom_padding: 16.0,
@@ -558,6 +561,13 @@ const SETTINGS: &[Setting] = &[
         notes.top_bar,
         "height of the top strip (icon, reminder, hover controls)"
     ),
+    Setting {
+        section: "notes",
+        key: "always_show_controls",
+        doc: "keep the icon, reminder and controls along the top visible when not hovered",
+        get: |c| c.notes.always_show_controls.to_string(),
+        set: |c, v| c.notes.always_show_controls = flag(v).unwrap_or(c.notes.always_show_controls),
+    },
     num_setting!("notes", "gap", 0.0, 60.0, notes.gap, "space between the top strip (or page icon) and the text"),
     num_setting!("notes", "padding", 4.0, 60.0, notes.padding, "space left and right of the text"),
     num_setting!("notes", "bottom_padding", 0.0, 60.0, notes.bottom_padding, ""),
