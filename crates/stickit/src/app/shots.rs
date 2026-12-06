@@ -143,7 +143,7 @@ pub(super) fn start(app: &mut App, el: &ActiveEventLoop) {
     for (i, d) in DEMOS.iter().enumerate() {
         let mut rec = NoteRecord {
             id: 0,
-            tabs: vec![d.body.to_string()],
+            tabs: vec![d.body.to_string().into()],
             active_tab: 0,
             pos: Some((60 + i as i32 * 40, 60 + i as i32 * 30)),
             size: d.size,

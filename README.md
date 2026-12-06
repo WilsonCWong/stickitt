@@ -71,7 +71,9 @@ quotes, `` ` `` code and links. Type `/` at the start of a line for a menu of bl
 <kbd>Ctrl</kbd>+<kbd>=</kbd> and <kbd>Ctrl</kbd>+<kbd>-</kbd> zoom the text.
 
 Every note has a tab bar under its top strip. Click **+** at the right end to add a tab; each
-tab is its own Markdown document, titled by its first line. Click a tab to switch to it, and its
+tab is its own Markdown document, titled by its first line. Right-click a tab and choose
+**Set title…** to name it yourself; **Use first line** clears that, and a custom title also
+labels the note in compact view and the dock. Click a tab to switch to it, and its
 × to close it — the × is hidden while the note has only one tab. Closing a tab shows a short
 **Undo** toast; turn that off with `tab_undo = false` in `[notes]`. When the tabs don't fit, put
 the pointer over the bar and use the scroll wheel to move them horizontally; the **+** button
@@ -339,6 +341,7 @@ width         = 220
 | `icon_position`              | `bar`       | `bar`: small, in the top strip; `page`: large, above the text                                       |
 | `icon_size`                  | `18`        |                                                                                                     |
 | `top_bar`                    | `38`        | Height of the top strip (icon, reminder, controls)                                                  |
+| `tab_bar_gap`                | `0`         | Extra space between the tab bar and the note (or its page icon)                                     |
 | `always_show_controls`       | `false`     | Keep the icon, reminder and controls along the top visible when not hovered                         |
 | `gap`                        | `2`         | Space between the top strip and the text                                                            |
 | `padding` / `bottom_padding` | `20` / `16` | Space around the text                                                                               |

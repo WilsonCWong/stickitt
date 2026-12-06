@@ -8,7 +8,7 @@ use crate::markdown::{self, is_table_separator, line_info, table_cells, table_pi
 use crate::motion::{Feel, Motion};
 use crate::popover::{self, SlashKind, ICON_TABS, SLASH};
 use crate::reminder::{self, Reminder, Repeat};
-use crate::store::{List, NoteRecord};
+use crate::store::{List, NoteRecord, TabRecord};
 use crate::surface::{self, Surface};
 use crate::theme::{self, palette, Palette, Rgb};
 use chrono::Local;
@@ -132,6 +132,7 @@ pub struct ClosedTab {
     pub note: i64,
     pub index: usize,
     pub body: String,
+    pub title: Option<String>,
 }
 
 /// Requests from a note that only the app can fulfil.
@@ -239,6 +240,8 @@ struct TabStrip {
 /// keeps reading and editing `self.doc` as if there were only one document.
 struct Tabs {
     docs: Vec<Doc>,
+    /// Custom titles aligned with `docs`; `None` means "use the first line".
+    titles: Vec<Option<String>>,
     current: usize,
     /// Horizontal offset of the tab strip, in physical pixels.
     bar_scroll: f32,
@@ -247,20 +250,57 @@ struct Tabs {
 }
 
 impl Tabs {
-    fn new(mut bodies: Vec<String>, mut active: usize) -> Self {
-        if bodies.is_empty() {
-            bodies.push(String::new());
+    fn new(mut records: Vec<TabRecord>, mut active: usize) -> Self {
+        if records.is_empty() {
+            records.push(TabRecord::default());
         }
-        active = active.min(bodies.len() - 1);
-        Self { docs: bodies.into_iter().map(Doc::new).collect(), current: active, bar_scroll: 0.0, reveal: true }
+        active = active.min(records.len() - 1);
+        let (docs, titles) = records.into_iter().map(|t| (Doc::new(t.body), t.title.and_then(clean_title))).unzip();
+        Self { docs, titles, current: active, bar_scroll: 0.0, reveal: true }
     }
 
     fn len(&self) -> usize {
         self.docs.len()
     }
 
+    #[cfg(test)]
     fn bodies(&self) -> Vec<String> {
         self.docs.iter().map(|d| d.text.clone()).collect()
+    }
+
+    /// Every tab as it is persisted: body and optional custom title.
+    fn records(&self) -> Vec<TabRecord> {
+        self.docs
+            .iter()
+            .zip(&self.titles)
+            .map(|(d, title)| TabRecord { body: d.text.clone(), title: title.clone() })
+            .collect()
+    }
+
+    /// The active tab's custom title, if it has one.
+    fn custom_title(&self) -> Option<&str> {
+        self.titles.get(self.current).and_then(|t| t.as_deref())
+    }
+
+    /// The label the tab strip, compact line and dock show for the active tab.
+    fn title(&self) -> String {
+        self.title_at(self.current)
+    }
+
+    fn title_at(&self, index: usize) -> String {
+        self.custom_title_at(index)
+            .map(str::to_string)
+            .unwrap_or_else(|| title_of(self.docs.get(index).map_or("", |d| d.text.as_str())))
+    }
+
+    fn custom_title_at(&self, index: usize) -> Option<&str> {
+        self.titles.get(index).and_then(|t| t.as_deref())
+    }
+
+    fn set_title(&mut self, index: usize, title: Option<String>) {
+        if let Some(slot) = self.titles.get_mut(index) {
+            *slot = title.and_then(clean_title);
+        }
     }
 
     fn select(&mut self, index: usize) {
@@ -272,14 +312,16 @@ impl Tabs {
 
     fn add(&mut self) {
         self.docs.push(Doc::new(String::new()));
+        self.titles.push(None);
         self.current = self.docs.len() - 1;
         self.reveal = true;
     }
 
     /// Puts a closed tab back, making it active.
-    fn insert_doc(&mut self, index: usize, body: String) {
+    fn insert_doc(&mut self, index: usize, tab: TabRecord) {
         let at = index.min(self.docs.len());
-        self.docs.insert(at, Doc::new(body));
+        self.docs.insert(at, Doc::new(tab.body));
+        self.titles.insert(at, tab.title);
         self.current = at;
         self.reveal = true;
     }
@@ -291,6 +333,7 @@ impl Tabs {
         }
         let was_active = index == self.current;
         self.docs.remove(index);
+        self.titles.remove(index);
         if index < self.current {
             self.current -= 1;
         } else if was_active {
@@ -374,6 +417,14 @@ enum Popover {
         at: usize,
         sel: usize,
     },
+    /// Right-clicked tab: set or clear its title.
+    TabMenu {
+        index: usize,
+    },
+    /// The title prompt for one tab.
+    TabTitle {
+        index: usize,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -413,6 +464,10 @@ enum PopHit {
     TableOp(u8),
     /// Window mode.
     Mode(u8),
+    /// Open the title prompt for the tab whose menu is showing.
+    SetTitle,
+    /// Drop the custom title and go back to the first line.
+    UseFirstLine,
 }
 
 /// A popover laid out for drawing and hit-testing.
@@ -574,6 +629,10 @@ pub struct Note {
     tab_bar: Option<gfx::Rect>,
     tab_scroll_max: f32,
     popover: Option<Popover>,
+    /// Where the right-click tab menu was anchored (the tab pill).
+    tab_menu_anchor: Option<gfx::Rect>,
+    /// Typed text in the tab title prompt.
+    tab_title_query: String,
     pop_rect: Option<(f32, f32, f32, f32)>,
     pop_hits: Vec<((f32, f32, f32, f32), PopHit)>,
     pop_hover: Option<PopHit>,
@@ -757,6 +816,8 @@ impl Note {
             tab_bar: None,
             tab_scroll_max: 0.0,
             popover: None,
+            tab_menu_anchor: None,
+            tab_title_query: String::new(),
             pop_rect: None,
             pop_hits: Vec::new(),
             pop_hover: None,
@@ -803,7 +864,7 @@ impl Note {
     pub fn record(&self) -> NoteRecord {
         NoteRecord {
             id: self.id,
-            tabs: self.doc.bodies(),
+            tabs: self.doc.records(),
             active_tab: self.doc.current,
             pos: self.placed_at.or_else(|| {
                 let minimized = self.window.is_minimized().unwrap_or(false);
@@ -885,7 +946,7 @@ impl Note {
         } else {
             label_width(&small_label(fonts, &self.icon, c.icon_size, Weight::NORMAL))
         };
-        let title_w = label_width(&small_label(fonts, &title_of(&self.doc.text), c.font_size, Weight::MEDIUM));
+        let title_w = label_width(&small_label(fonts, &self.doc.title(), c.font_size, Weight::MEDIUM));
         let badge_w = self
             .compact_badge()
             .map_or(0.0, |(t, _)| label_width(&small_label(fonts, &t, c.font_size * 0.86, Weight::MEDIUM)) + 10.0);
@@ -1020,13 +1081,8 @@ impl Note {
             .compact_badge()
             .map(|(t, alert)| (small_label(fonts, &t, c.font_size * 0.86 * s, Weight::MEDIUM), alert));
         let badge_w = badge.as_ref().map_or(0.0, |(b, _)| label_width(b) + 10.0 * s);
-        let title = ellipsized(
-            fonts,
-            &title_of(&self.doc.text),
-            c.font_size * s,
-            Weight::MEDIUM,
-            kx + kw - pad - badge_w - text_x,
-        );
+        let title =
+            ellipsized(fonts, &self.doc.title(), c.font_size * s, Weight::MEDIUM, kx + kw - pad - badge_w - text_x);
         let radius = (c.radius * s).min(kh / 2.0);
         let opacity = self.alpha();
         let (hovered, ringing, shadow) = (self.hovered, self.ringing, self.st.shadow);
@@ -1162,7 +1218,7 @@ impl Note {
         let s = self.scale();
         let (kx, ky, kw, kh) = self.card();
         let st = &self.st;
-        let top = st.top_bar + TAB_BAR_H + st.icon_row(!self.icon.is_empty()) + st.gap;
+        let top = st.top_bar + TAB_BAR_H + st.tab_bar_gap + st.icon_row(!self.icon.is_empty()) + st.gap;
         let (x, y) = (kx + st.padding * s, ky + top * s);
         (x, y, (kw - 2.0 * st.padding * s).max(1.0), (kh - top * s - st.bottom_padding * s).max(1.0))
     }
@@ -1815,6 +1871,8 @@ impl Note {
         self.goal_x = None;
         self.scroll = 0.0;
         self.popover = None;
+        self.tab_menu_anchor = None;
+        self.tab_title_query.clear();
         self.pop_hover = None;
         self.table_hover = None;
         self.table_cell = None;
@@ -1851,6 +1909,7 @@ impl Note {
             return None;
         }
         let body = self.doc.docs[index].text.clone();
+        let title = self.doc.titles[index].clone();
         if index == self.doc.current {
             self.doc.preedit = None;
         }
@@ -1863,12 +1922,12 @@ impl Note {
             self.needs_paint = true;
             self.dirty = true;
         }
-        Some(ClosedTab { note: self.id, index, body })
+        Some(ClosedTab { note: self.id, index, body, title })
     }
 
     /// Puts a tab back where it was before it was closed with ×.
-    pub fn restore_tab(&mut self, index: usize, body: String) {
-        self.doc.insert_doc(index, body);
+    pub fn restore_tab(&mut self, index: usize, body: String, title: Option<String>) {
+        self.doc.insert_doc(index, TabRecord { body, title });
         self.tab_changed();
     }
 
@@ -2338,6 +2397,11 @@ impl Note {
                 let b = self.tab_hover.take();
                 if a.is_some() || b.is_some() {
                     self.needs_paint = true;
+                }
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Right, .. } if !self.collapsed() => {
+                if *state == ElementState::Pressed {
+                    return self.on_right_press();
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
@@ -2965,6 +3029,29 @@ impl Note {
             self.needs_paint = true;
             return Some(None);
         }
+        if let Popover::TabTitle { index } = pop {
+            match &ev.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    self.popover = None;
+                    self.tab_title_query.clear();
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    self.tab_title_query.pop();
+                }
+                Key::Named(NamedKey::Enter) => {
+                    let title = clean_title(std::mem::take(&mut self.tab_title_query));
+                    self.doc.set_title(index, title);
+                    self.dirty = true;
+                    self.popover = None;
+                }
+                _ => {
+                    let text = ev.text.as_deref().filter(|t| t.chars().all(|c| !c.is_control()))?;
+                    self.tab_title_query.push_str(text);
+                }
+            }
+            self.needs_paint = true;
+            return Some(None);
+        }
         let Key::Named(named) = &ev.logical_key else { return None };
         match (pop, named) {
             (_, NamedKey::Escape) => self.popover = None,
@@ -3143,6 +3230,24 @@ impl Note {
                 self.confirm_delete = false;
                 self.popover = None;
                 return Some(Cmd::Delete);
+            }
+            PopHit::SetTitle => {
+                let Some(Popover::TabMenu { index }) = self.popover else { return None };
+                self.tab_title_query = self.doc.custom_title_at(index).unwrap_or("").to_string();
+                self.popover = Some(Popover::TabTitle { index });
+                self.pop_hover = None;
+                self.needs_paint = true;
+                return None;
+            }
+            PopHit::UseFirstLine => {
+                let Some(Popover::TabMenu { index }) = self.popover else { return None };
+                self.doc.set_title(index, None);
+                self.tab_menu_anchor = None;
+                self.popover = None;
+                self.pop_hover = None;
+                self.dirty = true;
+                self.needs_paint = true;
+                return None;
             }
         }
         self.popover = None;
@@ -3859,6 +3964,58 @@ impl Note {
                     d.cells.push((r, PopHit::Slash(i)));
                 }
             }
+            Popover::TabMenu { index } => {
+                let (row, pad) = (30.0 * s, 6.0 * s);
+                let w = (186.0 * s).min(kw - 24.0 * s);
+                let custom = self.doc.custom_title_at(index).is_some();
+                let mut items = vec![(if custom { "Edit title…" } else { "Set title…" }, PopHit::SetTitle)];
+                if custom {
+                    items.push(("Use first line", PopHit::UseFirstLine));
+                }
+                let h = 2.0 * pad + items.len() as f32 * row;
+                let anchor = self.tab_menu_anchor;
+                let x = anchor.map_or(kx + 12.0 * s, |r| r.0);
+                let y = anchor.map_or(ky + (self.st.top_bar + TAB_BAR_H) * s, |r| r.1 + r.3 + 4.0 * s);
+                let x = x.clamp(kx + 6.0 * s, (kx + kw - 6.0 * s - w).max(kx + 6.0 * s));
+                d.rect = (x, y, w, h);
+                let mut iy = y + pad;
+                for (label, hit) in items {
+                    let r = (x + pad, iy, w - 2.0 * pad, row);
+                    let b = small_label(fonts, label, 13.0 * s, Weight::NORMAL);
+                    let at = (r.0 + 10.0 * s, r.1 + (row - label_h(&b)) / 2.0);
+                    d.labels.push((b, pal.text.text(255), at));
+                    d.cells.push((r, hit));
+                    iy += row;
+                }
+            }
+            Popover::TabTitle { .. } => {
+                let pad = 14.0 * s;
+                let field_h = 34.0 * s;
+                let w = (340.0 * s).min(kw - 24.0 * s);
+                let h = 2.0 * pad + 18.0 * s + 8.0 * s + field_h + 8.0 * s + 14.0 * s;
+                let x = kx + (kw - w) / 2.0;
+                let y = ky + (kh - h) / 2.0;
+                d.rect = (x, y, w, h);
+                let heading = small_label(fonts, "Tab title", 12.5 * s, Weight::SEMIBOLD);
+                d.labels.push((heading, pal.text.text(255), (x + pad, y + pad)));
+                let field = (x + pad, y + pad + 26.0 * s, w - 2.0 * pad, field_h);
+                d.tiles.push(field);
+                let (text, color) = if self.tab_title_query.is_empty() {
+                    ("Type a title…".to_string(), pal.secondary.text(180))
+                } else {
+                    (format!("{}|", self.tab_title_query), pal.text.text(255))
+                };
+                let q = small_label(fonts, &text, 13.0 * s, Weight::NORMAL);
+                let at = (field.0 + 10.0 * s, field.1 + (field.3 - label_h(&q)) / 2.0);
+                d.labels.push((q, color, at));
+                let hint = small_label(
+                    fonts,
+                    "Enter saves · Esc cancels · empty uses the first line",
+                    10.5 * s,
+                    Weight::NORMAL,
+                );
+                d.labels.push((hint, pal.secondary.text(210), (x + pad, field.1 + field.3 + 8.0 * s)));
+            }
         }
         // Keep it inside the card: one that would run off the bottom moves up if that makes
         // it fit. A taller one stays put and the window grows below the card (`fit_popover`).
@@ -4175,6 +4332,26 @@ impl Note {
         self.window.set_cursor(icon);
     }
 
+    fn on_right_press(&mut self) -> Option<Cmd> {
+        let (x, y) = self.pointer;
+        if let Zone::Tab(TabHit::Select(i)) = self.zone(x, y) {
+            let anchor = self.tab_hits.iter().rev().find(|(_, h)| *h == TabHit::Select(i)).map(|(r, _)| *r);
+            // Right-clicking a tab selects it, as browsers do, so the menu acts on what you see.
+            self.select_tab(i);
+            self.tab_menu_anchor = anchor;
+            self.tab_title_query.clear();
+            self.popover = Some(Popover::TabMenu { index: i });
+            self.pop_hover = None;
+            self.needs_paint = true;
+        } else if self.popover.take().is_some() {
+            // Like a left click away from a menu: dismiss it.
+            self.tab_menu_anchor = None;
+            self.pop_hover = None;
+            self.needs_paint = true;
+        }
+        None
+    }
+
     fn on_press(&mut self, shared: &mut Shared) -> Option<Cmd> {
         let (x, y) = self.pointer;
         let zone = self.zone(x, y);
@@ -4307,7 +4484,12 @@ impl Note {
     /// Title and subtitle shown for this note in the edge dock.
     pub fn summary(&self) -> (String, String) {
         let mut lines = text_lines(&self.doc.text);
-        let title = lines.next().unwrap_or_else(|| "New note".to_string());
+        let title = self
+            .doc
+            .custom_title()
+            .map(str::to_string)
+            .or_else(|| lines.next())
+            .unwrap_or_else(|| "New note".to_string());
         let sub = match &self.reminder {
             Some(r) => r.label(Local::now()),
             None => {
@@ -4547,7 +4729,7 @@ impl Note {
         let mut widths = Vec::with_capacity(n);
         let mut titles = Vec::with_capacity(n);
         for i in 0..n {
-            let title = title_of(&self.doc.docs[i].text);
+            let title = self.doc.title_at(i);
             let natural = label_width(&small_label(fonts, &title, fs, Weight::MEDIUM));
             let text_w = natural.min(text_limit);
             let w = (text_w + 2.0 * pad + if show_close { close_w } else { 0.0 }).clamp(min_w, max_w);
@@ -5432,6 +5614,13 @@ pub fn title_of(text: &str) -> String {
     text_lines(text).next().unwrap_or_else(|| "New note".to_string())
 }
 
+/// A user-set tab title as it is stored: one trimmed line, or `None` when empty (which falls
+/// back to the first line of the note).
+fn clean_title(title: String) -> Option<String> {
+    let title: String = title.lines().next().unwrap_or("").trim().chars().filter(|c| !c.is_control()).collect();
+    (!title.is_empty()).then_some(title)
+}
+
 /// The note's non-empty lines without markdown marks (rules skipped).
 fn text_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let clean = |line: &str| -> String {
@@ -5706,14 +5895,39 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_tab_title_overrides_the_first_line() {
+        let mut tabs = Tabs::new(
+            vec![
+                TabRecord { body: "# Groceries\nmilk".into(), title: Some("  Shopping  ".into()) },
+                "Second tab".into(),
+            ],
+            0,
+        );
+        assert_eq!(tabs.title(), "Shopping");
+        assert_eq!(tabs.title_at(1), "Second tab");
+        // Empty titles fall back to the note's first line.
+        tabs.set_title(0, None);
+        assert_eq!(tabs.title(), "Groceries");
+        tabs.set_title(0, Some("  ".into()));
+        assert_eq!(tabs.title(), "Groceries", "a blank title clears the custom one");
+        assert_eq!(clean_title("  Errands  \nrest".into()).as_deref(), Some("Errands"));
+        assert_eq!(clean_title(" \n ".into()), None);
+    }
+
+    #[test]
     fn a_closed_tab_goes_back_where_it_was() {
-        let mut tabs = Tabs::new(vec!["one".into(), "two".into(), "three".into()], 0);
+        let mut tabs = Tabs::new(
+            vec!["one".into(), TabRecord { body: "two".into(), title: Some("Two title".into()) }, "three".into()],
+            0,
+        );
         tabs.select(1);
+        assert_eq!(tabs.title(), "Two title");
         assert!(tabs.close(1));
         assert_eq!(tabs.bodies(), vec!["one".to_string(), "three".to_string()]);
-        tabs.insert_doc(1, "two".into());
+        tabs.insert_doc(1, TabRecord { body: "two".into(), title: Some("Two title".into()) });
         assert_eq!(tabs.bodies(), vec!["one".to_string(), "two".to_string(), "three".to_string()]);
         assert_eq!((tabs.current, tabs.text.as_str()), (1, "two"), "the restored tab is selected");
+        assert_eq!(tabs.title(), "Two title", "the title comes back with its tab");
         // An index past the end appends.
         tabs.insert_doc(99, "four".into());
         assert_eq!(tabs.bodies().last().map(String::as_str), Some("four"));

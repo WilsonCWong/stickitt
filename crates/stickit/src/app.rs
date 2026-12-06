@@ -243,7 +243,7 @@ impl App {
         // Newest first: each index counted the tabs open when that close happened.
         for tab in undo.tabs.into_iter().rev() {
             if let Some(note) = self.notes.values_mut().find(|n| n.id == tab.note && !n.closing) {
-                note.restore_tab(tab.index, tab.body);
+                note.restore_tab(tab.index, tab.body, tab.title);
             }
         }
         self.dock_stale = true;
@@ -388,7 +388,7 @@ impl App {
             if shown.contains(&DEFAULT_LIST) { DEFAULT_LIST } else { shown.first().copied().unwrap_or(DEFAULT_LIST) };
         let mut rec = NoteRecord {
             id: 0,
-            tabs: vec![body.to_string()],
+            tabs: vec![body.to_string().into()],
             active_tab: 0,
             pos,
             size: DEFAULT_SIZE,
@@ -750,7 +750,7 @@ impl App {
             })
             .chain(self.store.trashed(TRASH_LISTED).unwrap_or_default().into_iter().map(|rec| DockItem {
                 id: WindowId::dummy(),
-                title: title_of(rec.body()),
+                title: rec.title().map(str::to_string).unwrap_or_else(|| title_of(rec.body())),
                 sub: String::new(),
                 tint: rec.color,
                 icon: rec.icon,
