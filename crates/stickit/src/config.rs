@@ -108,6 +108,10 @@ pub struct NoteStyle {
     pub tab_bar_gap: f32,
     /// Keep the top strip's controls visible even while the pointer is away.
     pub always_show_controls: bool,
+    /// Show the active tab's title after the note's icon in the top strip.
+    pub show_tab_title: bool,
+    /// Space between that title and the icon or controls on either side.
+    pub title_gap: f32,
     /// Space between the top strip (or page icon) and the text.
     pub gap: f32,
     pub padding: f32,
@@ -268,6 +272,8 @@ impl Default for NoteStyle {
             top_bar: 38.0,
             tab_bar_gap: 0.0,
             always_show_controls: false,
+            show_tab_title: false,
+            title_gap: 10.0,
             gap: 2.0,
             padding: 20.0,
             bottom_padding: 16.0,
@@ -577,6 +583,21 @@ const SETTINGS: &[Setting] = &[
         get: |c| c.notes.always_show_controls.to_string(),
         set: |c, v| c.notes.always_show_controls = flag(v).unwrap_or(c.notes.always_show_controls),
     },
+    Setting {
+        section: "notes",
+        key: "show_tab_title",
+        doc: "show the active tab's title after the icon in the top strip; long titles scroll",
+        get: |c| c.notes.show_tab_title.to_string(),
+        set: |c, v| c.notes.show_tab_title = flag(v).unwrap_or(c.notes.show_tab_title),
+    },
+    num_setting!(
+        "notes",
+        "title_gap",
+        0.0,
+        60.0,
+        notes.title_gap,
+        "space between the tab title and the icon or controls"
+    ),
     num_setting!("notes", "tab_bar_gap", 0.0, 60.0, notes.tab_bar_gap, "extra space between the tab bar and the note (or its page icon)"),
     num_setting!("notes", "gap", 0.0, 60.0, notes.gap, "space between the top strip (or page icon) and the text"),
     num_setting!("notes", "padding", 4.0, 60.0, notes.padding, "space left and right of the text"),

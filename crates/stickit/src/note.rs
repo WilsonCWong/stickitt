@@ -191,6 +191,8 @@ struct BarItem {
     pill: Option<(Rgb, u8)>,
     /// Only shown while the pointer is over the note.
     fade: bool,
+    /// Paint and hit-test only inside this rectangle (the scrolling title strip).
+    clip: Option<gfx::Rect>,
 }
 
 /// Graphics standing in for markdown syntax. Background kinds paint under the text.
@@ -628,6 +630,10 @@ pub struct Note {
     tab_hover: Option<TabHit>,
     tab_bar: Option<gfx::Rect>,
     tab_scroll_max: f32,
+    /// The top strip's tab title (and reminder badge) when shown, and its horizontal scroll.
+    title_bar: Option<gfx::Rect>,
+    title_scroll: f32,
+    title_scroll_max: f32,
     popover: Option<Popover>,
     /// Where the right-click tab menu was anchored (the tab pill).
     tab_menu_anchor: Option<gfx::Rect>,
@@ -815,6 +821,9 @@ impl Note {
             tab_hover: None,
             tab_bar: None,
             tab_scroll_max: 0.0,
+            title_bar: None,
+            title_scroll: 0.0,
+            title_scroll_max: 0.0,
             popover: None,
             tab_menu_anchor: None,
             tab_title_query: String::new(),
@@ -1866,6 +1875,7 @@ impl Note {
         self.doc.preedit = None;
         self.tab_hover = None;
         self.tab_hits.clear();
+        self.title_scroll = 0.0;
         self.layout_dirty = true;
         self.page_scroll = None;
         self.goal_x = None;
@@ -2431,6 +2441,19 @@ impl Note {
                 };
                 self.icon_row = if down { self.icon_row + 1 } else { self.icon_row.saturating_sub(1) };
                 self.needs_paint = true;
+            }
+            WindowEvent::MouseWheel { delta, .. }
+                if self.title_bar.is_some_and(|r| contains(r, self.pointer.0 as f32, self.pointer.1 as f32))
+                    && !self.pop_rect.is_some_and(|r| contains(r, self.pointer.0 as f32, self.pointer.1 as f32)) =>
+            {
+                // Over the tab title the wheel scrolls it horizontally, like the tab strip.
+                if self.title_scroll_max > 0.0 {
+                    let scroll = tab_scroll_after(self.title_scroll, delta, self.scale(), self.title_scroll_max);
+                    if scroll != self.title_scroll {
+                        self.title_scroll = scroll;
+                        self.needs_paint = true;
+                    }
+                }
             }
             WindowEvent::MouseWheel { delta, .. }
                 if self.tab_bar.is_some_and(|r| contains(r, self.pointer.0 as f32, self.pointer.1 as f32))
@@ -4786,7 +4809,7 @@ impl Note {
         TabStrip { tabs, clip, bar, plus }
     }
 
-    fn layout_bar(&self, fonts: &mut FontSystem) -> Vec<BarItem> {
+    fn layout_bar(&mut self, fonts: &mut FontSystem) -> Vec<BarItem> {
         let s = self.scale();
         let pal = self.palette();
         let (kx, ky, kw, _) = self.card();
@@ -4801,6 +4824,7 @@ impl Note {
             alpha: 255,
             pill: None,
             fade: true,
+            clip: None,
         };
 
         // Controls cluster in the top-right corner, laid out right to left.
@@ -4821,6 +4845,7 @@ impl Note {
                     alpha: 255,
                     pill: Some((pal.alert, 34)),
                     fade: false,
+                    clip: None,
                 });
             }
         } else {
@@ -4848,13 +4873,19 @@ impl Note {
 
         // The note's icon: top-left in the bar, or large above the text (`icon_position`).
         let mut left = kx + 10.0 * s;
+        let show_title = self.st.show_tab_title;
+        self.title_bar = None;
+        if !show_title {
+            self.title_scroll = 0.0;
+            self.title_scroll_max = 0.0;
+        }
         if !self.icon.is_empty() {
             let st = &self.st;
             let (glyph, rect) = match st.icon_position {
                 IconPosition::Bar => {
                     let b = (st.icon_size + 8.0) * s;
                     let r = (left, ky + (st.top_bar * s - b) / 2.0, b, b);
-                    left += b + 4.0 * s;
+                    left += b + if show_title { st.title_gap * s } else { 4.0 * s };
                     (st.icon_size * s, r)
                 }
                 IconPosition::Page => {
@@ -4873,6 +4904,7 @@ impl Note {
                 alpha: 255,
                 pill: None,
                 fade: false,
+                clip: None,
             });
         }
         // The controls are hidden while the pointer is away; leave their room so nothing jumps.
@@ -4884,12 +4916,11 @@ impl Note {
             Some(r) => (Some(r.clone()), false),
             None => (reminder::find_tokens(&self.doc.text, now).pop().map(|t| t.reminder), true),
         };
-        if let Some(r) = rem {
-            left = self.layout_badge(fonts, &mut items, &r, pending, left, limit);
-        }
 
-        // "Add icon" ghost button, shown on hover (Notion).
-        if self.icon.is_empty() {
+        // With the title shown, the top strip reads icon, title, reminder badge; the whole run
+        // sits in a clipped strip that scrolls when it does not fit. An empty note keeps its
+        // "Add icon" ghost in front of the title.
+        if show_title && self.icon.is_empty() {
             let label = small_label(fonts, "Add icon", 12.5 * s, Weight::NORMAL);
             let w = 18.0 * s + label_width(&label) + 12.0 * s;
             if left + w <= limit {
@@ -4903,6 +4934,36 @@ impl Note {
                     alpha: 255,
                     pill: None,
                     fade: true,
+                    clip: None,
+                };
+                items.push(ghost((left, y, w, h), Draw::Nothing, Some(Action::Icon)));
+                items.push(ghost((left + 4.0 * s, y, 16.0 * s, h), Draw::Icon(Icon::Smiley), None));
+                items.push(ghost((left + 20.0 * s, y, w - 24.0 * s, h), Draw::Label(label), None));
+                left += w + self.st.title_gap * s;
+            }
+        }
+        if show_title {
+            left = self.layout_title_strip(fonts, &mut items, left, right, rem, pending);
+        } else if let Some(r) = rem {
+            left = self.layout_badge(fonts, &mut items, &r, pending, (left, limit), None);
+        }
+
+        // "Add icon" ghost button, shown on hover (Notion).
+        if self.icon.is_empty() && !show_title {
+            let label = small_label(fonts, "Add icon", 12.5 * s, Weight::NORMAL);
+            let w = 18.0 * s + label_width(&label) + 12.0 * s;
+            if left + w <= limit {
+                let h = 24.0 * s;
+                let y = ky + (self.st.top_bar * s - h) / 2.0;
+                let ghost = |rect, draw, action| BarItem {
+                    rect,
+                    action,
+                    draw,
+                    color: pal.secondary,
+                    alpha: 255,
+                    pill: None,
+                    fade: true,
+                    clip: None,
                 };
                 items.push(ghost((left, y, w, h), Draw::Nothing, Some(Action::Icon)));
                 items.push(ghost((left + 4.0 * s, y, 16.0 * s, h), Draw::Icon(Icon::Smiley), None));
@@ -4912,15 +4973,76 @@ impl Note {
         items
     }
 
-    /// Lays out the reminder badge at `left`; returns the x after it.
+    /// The active tab's title after the icon, followed by the reminder badge. Both share one
+    /// clipped strip between the icon and the controls; when they do not fit, the wheel scrolls
+    /// it horizontally like the tab bar.
+    fn layout_title_strip(
+        &mut self,
+        fonts: &mut FontSystem,
+        items: &mut Vec<BarItem>,
+        left: f32,
+        control_left: f32,
+        rem: Option<Reminder>,
+        pending: bool,
+    ) -> f32 {
+        let s = self.scale();
+        let pal = self.palette();
+        let (_, ky, _, _) = self.card();
+        let gap = self.st.title_gap * s;
+        let start = left;
+        let end = (control_left - gap).max(start + 1.0);
+        let bar = (start, ky + 1.0 * s, end - start, (self.st.top_bar - 2.0) * s);
+        self.title_bar = Some(bar);
+        let title = self.doc.title();
+        let label = small_label(fonts, &title, 13.0 * s, Weight::MEDIUM);
+        let tw = label_width(&label);
+        let badge_w = rem.as_ref().map_or(0.0, |r| self.badge_width(fonts, r, pending));
+        let run_w = tw + if rem.is_some() { 8.0 * s + badge_w } else { 0.0 };
+        let max = (run_w - (end - start)).max(0.0);
+        self.title_scroll_max = max;
+        self.title_scroll = self.title_scroll.clamp(0.0, max);
+        let mut x = start - self.title_scroll;
+        let lh = label.layout_runs().next().map_or(13.0 * s, |r| r.line_height);
+        let y = ky + (self.st.top_bar * s - lh) / 2.0;
+        items.push(BarItem {
+            rect: (x, y, tw, lh),
+            action: None,
+            draw: Draw::Label(label),
+            color: pal.text,
+            alpha: 255,
+            pill: None,
+            fade: false,
+            clip: Some(bar),
+        });
+        x += tw + 8.0 * s;
+        if let Some(r) = rem {
+            x = self.layout_badge(fonts, items, &r, pending, (x, x + 1.0e6), Some(bar));
+        }
+        x + self.title_scroll
+    }
+
+    /// The natural width of a reminder badge, before it is clipped to the title strip.
+    fn badge_width(&self, fonts: &mut FontSystem, r: &Reminder, pending: bool) -> f32 {
+        let s = self.scale();
+        let now = Local::now();
+        let text = if pending { format!("{} ⏎", r.label(now)) } else { r.label(now) };
+        let label = small_label(fonts, &text, 12.0 * s, Weight::SEMIBOLD);
+        let (pad, icon_w, gap) = (9.0 * s, 13.0 * s, 5.0 * s);
+        let x_w = if pending || self.ringing { 0.0 } else { 16.0 * s };
+        let chip_w = pad + icon_w + gap + label_width(&label) + if x_w > 0.0 { x_w + 2.0 * s } else { pad };
+        chip_w + 6.0 * s
+    }
+
+    /// Lays out the reminder badge at `left`; returns the x after it. `clip` (the title strip)
+    /// keeps its natural width and is scrolled instead of squeezing the label.
     fn layout_badge(
         &self,
         fonts: &mut FontSystem,
         items: &mut Vec<BarItem>,
         r: &Reminder,
         pending: bool,
-        left: f32,
-        limit: f32,
+        (left, limit): (f32, f32),
+        clip: Option<gfx::Rect>,
     ) -> f32 {
         let s = self.scale();
         let pal = self.palette();
@@ -4930,7 +5052,9 @@ impl Note {
         let label = small_label(fonts, &text, 12.0 * s, Weight::SEMIBOLD);
         let (pad, icon_w, gap) = (9.0 * s, 13.0 * s, 5.0 * s);
         let x_w = if pending || self.ringing { 0.0 } else { 16.0 * s };
-        let lw = label_width(&label).min(limit - left - 2.0 * pad - icon_w - gap - x_w - 4.0 * s);
+        let natural = label_width(&label);
+        let lw =
+            if clip.is_some() { natural } else { natural.min(limit - left - 2.0 * pad - icon_w - gap - x_w - 4.0 * s) };
         if lw < 24.0 * s {
             return left;
         }
@@ -4943,7 +5067,8 @@ impl Note {
             (false, false) => (pal.accent, Some((pal.wash, 255))),
         };
         let alpha = if pending { 160 } else { 255 };
-        let part = |rect, draw, action, alpha| BarItem { rect, action, draw, color, alpha, pill: None, fade: false };
+        let part =
+            |rect, draw, action, alpha| BarItem { rect, action, draw, color, alpha, pill: None, fade: false, clip };
         let open = (!pending).then_some(Action::Remind);
         items.push(BarItem { pill, ..part((left, chip_y, chip_w, chip_h), Draw::Nothing, open, 0) });
         items.push(part((left + pad, chip_y, icon_w, chip_h), Draw::Icon(Icon::Clock), None, alpha));
@@ -4982,7 +5107,18 @@ impl Note {
         let (cx, cy, cw, ch) = self.content_rect();
         let bar = self.layout_bar(&mut shared.fonts);
         let mut tab_strip = self.layout_tabs(&mut shared.fonts);
-        self.hits = bar.iter().filter_map(|i| i.action.map(|a| (i.rect, a))).collect();
+        self.hits = bar
+            .iter()
+            .filter_map(|i| {
+                let (x, y, w, h) = i.rect;
+                let (x0, y0, x1, y1) = match i.clip {
+                    Some(c) => (x.max(c.0), y.max(c.1), (x + w).min(c.0 + c.2), (y + h).min(c.1 + c.3)),
+                    None => (x, y, x + w, y + h),
+                };
+                (x1 - x0 > 0.5 && y1 - y0 > 0.5).then(|| i.action.map(|a| ((x0, y0, x1 - x0, y1 - y0), a)))
+            })
+            .flatten()
+            .collect();
         let tab_hover = self.tab_hover;
 
         // Everything that needs `&self` is computed before the surface is borrowed.
@@ -5318,19 +5454,21 @@ impl Note {
                 }
                 for item in &bar {
                     let (x, y, iw, ih) = item.rect;
+                    let clip = item.clip.unwrap_or(item.rect);
                     if let Some((c, a)) = item.pill {
-                        if let Some(p) = gfx::rounded_rect(x, y, iw, ih, 6.0 * s) {
-                            gfx::fill_path(&mut pm, &p, c, fade(item, a));
-                        }
+                        fill_tab(&mut pm, item.rect, clip, 6.0 * s, c, fade(item, a));
                     }
                     if item.action.is_some() && item.action == hover {
-                        if let Some(p) = gfx::rounded_rect(x, y, iw, ih, 6.0 * s) {
-                            gfx::fill_path(&mut pm, &p, pal.text, fade(item, pal.soft + 10));
-                        }
+                        fill_tab(&mut pm, item.rect, clip, 6.0 * s, pal.text, fade(item, pal.soft + 10));
                     }
                     if let Draw::Icon(icon) = item.draw {
                         let a = fade(item, item.alpha);
-                        if a > 0 {
+                        // An icon cut by the strip's edge would bleed into the controls, so it
+                        // is drawn only once wholly visible (the label still scrolls).
+                        let whole = item
+                            .clip
+                            .is_none_or(|c| x >= c.0 && y >= c.1 && x + iw <= c.0 + c.2 && y + ih <= c.1 + c.3);
+                        if a > 0 && whole {
                             draw_icon(&mut pm, icon, x + iw / 2.0, y + ih / 2.0, s, item.color, a);
                         }
                     }
@@ -5362,7 +5500,15 @@ impl Note {
                     let lh = label.layout_runs().next().map_or(ih, |r| r.line_height);
                     let lx = (x + (iw - lw).max(0.0) / 2.0).round() as i32;
                     let ly = (y + (ih - lh) / 2.0).round() as i32;
-                    let clip = Clip { x1: (x + iw) as i32, ..full };
+                    let clip = match item.clip {
+                        Some(c) => Clip {
+                            x0: c.0.max(full.x0 as f32) as i32,
+                            y0: c.1.max(full.y0 as f32) as i32,
+                            x1: (x + iw).min(c.0 + c.2) as i32,
+                            y1: (y + ih).min(c.1 + c.3) as i32,
+                        },
+                        None => Clip { x1: (x + iw) as i32, ..full },
+                    };
                     gfx::draw_text(&mut label, fonts, swash, tc, data, width, clip, (lx, ly));
                 }
             }

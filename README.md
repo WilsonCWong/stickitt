@@ -343,6 +343,8 @@ width         = 220
 | `top_bar`                    | `38`        | Height of the top strip (icon, reminder, controls)                                                  |
 | `tab_bar_gap`                | `0`         | Extra space between the tab bar and the note (or its page icon)                                     |
 | `always_show_controls`       | `false`     | Keep the icon, reminder and controls along the top visible when not hovered                         |
+| `show_tab_title`             | `false`     | Show the active tab's title after the icon; long titles scroll between the icon and the controls    |
+| `title_gap`                  | `10`        | Space between that title and the icon or controls on either side                                   |
 | `gap`                        | `2`         | Space between the top strip and the text                                                            |
 | `padding` / `bottom_padding` | `20` / `16` | Space around the text                                                                               |
 | `radius`                     | `18`        | Corner radius                                                                                       |
