@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/bf5d8cbe-f5dd-40eb-b00d-9b7fa28c3267
 
 ## Features
 
-- **Markdown notes** with live preview: headings, to-dos, lists, quotes, code, links and images.
+- **Markdown notes** with live preview: headings, to-dos, lists, quotes, code, links, images and audio.
   Type `/` for blocks and `:fire:` for emoji.
 - **Tabs** in every note: add one with **+** under the top bar, close one with its ×, and scroll
   the wheel over the bar when the titles overflow.
@@ -107,6 +107,21 @@ side by side. The
 alt text is used for the tab and dock title. While an image loads its space shows a soft
 placeholder, and one that fails shows a crossed-out picture. Click the line to edit its
 Markdown; ordinary `[text](url)` links in the same note still open as before.
+
+Embed audio with the same syntax, on a line of its own; an address ending in `.wav`, `.ogg`
+(Vorbis), `.flac` or `.mp3` becomes a small player:
+
+```
+![Episode](https://example.com/episode.mp3)
+![Song](file:///C:/Users/me/Music/Song.flac)
+```
+
+Remote `http(s)` files and local `file://` paths both work. Click the play button to start or
+pause, and click or drag the progress bar to seek. The speaker icon mutes and restores the last
+volume; the slider beside it sets the player volume, applies to every note and is saved globally
+in `[audio] volume`. The alt text names the track and titles the tab or dock entry. Click the line
+itself to edit its Markdown; ordinary `[text](url)` links, including links to audio files, still
+open as before.
 
 A quote that starts with an emoji is a callout, a soft box like Notion's: `> 💡 Ship on Friday`
 (or **Callout** in the `/` menu).
@@ -389,6 +404,15 @@ notes with a menu open and ringing reminders never fade.
 | `opacity` | `0.35`   | How visible a faded note stays, `0.05`–`1` (scaled by `[notes] opacity`) |
 | `which`   | `on_top` | `on_top`: only always-on-top notes; `all`: every note                    |
 | `compact` | `true`   | Compact (one-line) notes fade too                                        |
+
+</details>
+
+<details>
+<summary><b>[audio]</b>: inline players</summary>
+
+| Key      | Default |                                                                        |
+| -------- | ------- | ---------------------------------------------------------------------- |
+| `volume` | `1`     | Player volume, `0` silent to `1` full; the card's speaker slider saves it |
 
 </details>
 

@@ -294,6 +294,19 @@ impl Default for NoteStyle {
     }
 }
 
+/// Inline note audio players.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioSettings {
+    /// Playback volume, 0 = silent, 1 = full.
+    pub volume: f32,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self { volume: 1.0 }
+    }
+}
+
 /// The reminder menu's quick choices.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReminderSettings {
@@ -469,6 +482,7 @@ pub struct Config {
     pub general: GeneralSettings,
     pub reminders: ReminderSettings,
     pub notes: NoteStyle,
+    pub audio: AudioSettings,
     pub dock: DockStyle,
     pub desktops: DesktopSettings,
     /// Global hotkeys as written (parsed by the hotkey manager); empty = disabled.
@@ -502,6 +516,7 @@ const SECTIONS: &[(&str, &str)] = &[
         "notes.fade",
         "Fading idle notes: after a while without focus or the pointer, a note turns see-through. Point at it to bring it back.",
     ),
+    ("audio", "Inline audio players in notes: the volume the player card remembers."),
     ("dock", "The dock on the screen edge: where it sits and when it opens."),
     ("dock.list", "The list views (compact and detailed): the cards."),
     ("dock.icons", "The icon view (Dock-style tiles)."),
@@ -756,6 +771,15 @@ const SETTINGS: &[Setting] = &[
         get: |c| c.notes.fade.compact.to_string(),
         set: |c, v| c.notes.fade.compact = flag(v).unwrap_or(c.notes.fade.compact),
     },
+    // [audio]
+    num_setting!(
+        "audio",
+        "volume",
+        0.0,
+        1.0,
+        audio.volume,
+        "inline player volume: 0 = silent, 1 = full (the card's slider saves it)"
+    ),
     // [dock]
     Setting {
         section: "dock",
@@ -1023,6 +1047,7 @@ impl Config {
             general: GeneralSettings::default(),
             reminders: ReminderSettings::default(),
             notes: NoteStyle::default(),
+            audio: AudioSettings::default(),
             dock: DockStyle::default(),
             desktops: DesktopSettings::default(),
             global: GlobalAction::ALL.iter().map(|a| (*a, a.default_binding().to_string())).collect(),
@@ -1248,6 +1273,28 @@ mod tests {
         assert!(!again.desktops.per_desktop);
         let bold = &again.note.iter().find(|(a, _)| *a == NoteAction::Bold).unwrap().1;
         assert_eq!(bold, &Chord::parse("Ctrl+Shift+KeyB").unwrap());
+    }
+
+    #[test]
+    fn audio_volume_parses_and_survives_a_rewrite() {
+        let cfg = Config::parse("[audio]\nvolume = 0.42\n");
+        assert!((cfg.audio.volume - 0.42).abs() < 0.001);
+        let again = Config::parse(&cfg.render());
+        assert!((again.audio.volume - 0.42).abs() < 0.001, "survives a rewrite");
+        assert_eq!(Config::parse("[audio]\nvolume = 2\n").audio.volume, 1.0, "clamped");
+        assert_eq!(Config::parse("[audio]\nvolume = loud\n").audio.volume, 1.0, "bad value keeps the default");
+    }
+
+    #[test]
+    fn audio_volume_writes_to_the_file() {
+        let path = std::env::temp_dir().join(format!("stickit-config-{}-audio.ini", std::process::id()));
+        let mut cfg = Config::load(Some(path.clone()));
+        cfg.audio.volume = 0.33;
+        cfg.save();
+        let text = std::fs::read_to_string(&path).expect("settings file");
+        assert!(text.contains("[audio]"));
+        assert!((Config::parse(&text).audio.volume - 0.33).abs() < 0.001, "saved volume reloads");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

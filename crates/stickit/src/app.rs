@@ -92,6 +92,8 @@ pub enum UserEvent {
     Relaunched,
     /// A background image finished fetching or decoding.
     Images,
+    /// An audio fetch finished, or playback started, paused or ended.
+    Audio,
 }
 
 pub struct App {
@@ -141,6 +143,7 @@ pub struct App {
 impl App {
     pub fn new(store: Store, bench: Option<Bench>, shots: Option<Shots>, config: Config) -> Self {
         crate::theme::set_appearance(config.general.theme);
+        crate::audio::set_volume(config.audio.volume);
         let font_family = config.notes.font_family.clone();
         let active_profile = store.setting("profile").and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_PROFILE);
         let mut app = Self {
@@ -534,10 +537,13 @@ impl App {
     /// Re-reads stickit.ini if it changed and applies it everywhere.
     fn reload_config(&mut self) {
         let previous_font = self.shared.config.notes.font_family.clone();
+        let previous_volume = self.shared.config.audio.volume;
         if !self.shared.config.reload_if_changed() {
             return;
         }
         let font_changed = previous_font != self.shared.config.notes.font_family;
+        let volume_changed = (previous_volume - self.shared.config.audio.volume).abs() > 0.0005;
+        crate::audio::set_volume(self.shared.config.audio.volume);
         if font_changed {
             // Shape runs are cached by `Family::SansSerif`, not by the family it resolves to,
             // so a new database is how the old glyphs stop being reused.
@@ -567,6 +573,9 @@ impl App {
             n.refresh_theme();
             if font_changed {
                 n.refresh_font();
+            }
+            if volume_changed {
+                n.needs_paint = true;
             }
         }
         self.reload_model();
@@ -1017,6 +1026,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Images => {
                 for note in self.notes.values_mut() {
                     note.images_loaded();
+                }
+            }
+            UserEvent::Audio => {
+                for note in self.notes.values_mut() {
+                    note.audio_changed();
                 }
             }
         }

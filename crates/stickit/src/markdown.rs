@@ -314,6 +314,46 @@ pub fn image_url_ok(url: &str) -> bool {
     ["https://", "http://", "file://"].iter().any(|p| url.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
 }
 
+/// The audio extension of `url`, lowercased: `wav`, `ogg`, `flac` or `mp3`. Query strings and
+/// fragments are ignored, so `song.mp3?download=1` still counts. Other media (and a `.png`
+/// whose name merely ends in `mp3`) do not.
+pub fn audio_ext(url: &str) -> Option<&'static str> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let ext = path.rsplit_once('.')?.1;
+    match ext.to_ascii_lowercase().as_str() {
+        "wav" => Some("wav"),
+        "ogg" => Some("ogg"),
+        "flac" => Some("flac"),
+        "mp3" => Some("mp3"),
+        _ => None,
+    }
+}
+
+/// Whether an embed address names an audio file the player handles.
+pub fn is_audio_url(url: &str) -> bool {
+    audio_ext(url).is_some()
+}
+
+/// The alt text of a line made only of embeds, or `None` when the line has anything else on it.
+fn embed_line_text(line: &str, spans: &[ImageSpan<'_>], empty: &str) -> Option<String> {
+    let mut at = 0;
+    let mut alts = Vec::new();
+    for span in spans {
+        if !line[at..span.start].trim().is_empty() {
+            return None;
+        }
+        let alt = line[span.alt.clone()].trim();
+        if !alt.is_empty() {
+            alts.push(alt.to_string());
+        }
+        at = span.end;
+    }
+    if !line[at..].trim().is_empty() {
+        return None;
+    }
+    Some(if alts.is_empty() { empty.to_string() } else { alts.join(" · ") })
+}
+
 /// A line made only of images: the alt text to show in titles and summaries, or `None` when
 /// the line has anything else on it.
 pub fn image_line_text(line: &str) -> Option<String> {
@@ -322,22 +362,18 @@ pub fn image_line_text(line: &str) -> Option<String> {
     if spans.is_empty() {
         return None;
     }
-    let mut at = 0;
-    let mut alts = Vec::new();
-    for span in &spans {
-        if !t[at..span.start].trim().is_empty() {
-            return None;
-        }
-        let alt = t[span.alt.clone()].trim();
-        if !alt.is_empty() {
-            alts.push(alt.to_string());
-        }
-        at = span.end;
-    }
-    if !t[at..].trim().is_empty() {
+    embed_line_text(t, &spans, "Image")
+}
+
+/// A line made only of audio embeds (`![alt](song.mp3)`): the alt text to show in titles and
+/// summaries. Audio shares the image syntax; the address's extension picks the player.
+pub fn audio_line_text(line: &str) -> Option<String> {
+    let t = line.trim();
+    let spans = images(t);
+    if spans.is_empty() || !spans.iter().all(|span| is_audio_url(span.url)) {
         return None;
     }
-    Some(if alts.is_empty() { "Image".to_string() } else { alts.join(" · ") })
+    embed_line_text(t, &spans, "Audio")
 }
 
 /// A callout: a quote whose text starts with an emoji (`> 💡 Remember the demo`).
@@ -734,6 +770,21 @@ mod tests {
         assert_eq!(image_line_text(svg).as_deref(), Some("placeholder"));
         assert!(image_url_ok("https://placehold.co/600x400/EEE/31343C"));
         assert!(!image_url_ok("ftp://x.dev/a.png"));
+    }
+
+    #[test]
+    fn audio_embeds_share_image_syntax() {
+        assert_eq!(audio_ext("https://x.dev/a.MP3?download=1"), Some("mp3"));
+        assert_eq!(audio_ext("file:///C:/Music/a.flac"), Some("flac"));
+        assert!(is_audio_url("https://x.dev/a.ogg#t=10") && is_audio_url("https://x.dev/a.wav"));
+        assert!(!is_audio_url("https://x.dev/a.png"));
+        assert!(!is_audio_url("https://x.dev/a.mp3.png"));
+        assert!(!is_audio_url("https://x.dev/a.mp3/"));
+        assert_eq!(audio_line_text("![Episode](https://x.dev/a.mp3)").as_deref(), Some("Episode"));
+        assert_eq!(audio_line_text("![a](https://x.dev/a.ogg) ![b](c.flac)").as_deref(), Some("a · b"));
+        assert_eq!(audio_line_text("listen ![a](https://x.dev/a.mp3)"), None);
+        assert_eq!(audio_line_text("[a](https://x.dev/a.mp3)"), None, "a normal link stays a link");
+        assert_eq!(audio_line_text("![a](https://x.dev/a.png)"), None, "pictures are not audio");
     }
 
     #[test]

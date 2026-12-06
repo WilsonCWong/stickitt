@@ -1,5 +1,6 @@
 //! A single sticky note: a borderless native window that lays out and paints its own text.
 
+use crate::audio;
 use crate::config::{Config, IconPosition, NoteAction, NoteStyle, ReminderSettings};
 use crate::editor::{Doc, EditKind};
 use crate::gfx::{self, Clip};
@@ -43,6 +44,15 @@ const TAB_MAX_W: f32 = 160.0;
 const TAB_PAD: f32 = 9.0;
 const TAB_GAP: f32 = 4.0;
 const TAB_CLOSE: f32 = 16.0;
+
+/// One audio player card: height, the play button's centre and radius, and where its labels
+/// begin, all in logical pixels.
+const AUDIO_H: f32 = 56.0;
+const AUDIO_BUTTON_X: f32 = 19.0;
+const AUDIO_BUTTON_R: f32 = 13.0;
+const AUDIO_TEXT_X: f32 = 42.0;
+/// Widest the inline volume slider gets, logical pixels; it shrinks on narrow cards.
+const AUDIO_VOLUME_W: f32 = 52.0;
 
 const BLINK: Duration = Duration::from_millis(530);
 /// Stop blinking after this much inactivity so an idle note costs zero CPU.
@@ -173,6 +183,8 @@ enum Icon {
     SmallX,
     Smiley,
     More,
+    /// Volume speaker: 0 = muted, 1 = low, 2 = full.
+    Speaker(u8),
 }
 
 enum Draw {
@@ -392,6 +404,23 @@ struct ImageRow {
     items: Vec<ImageItem>,
 }
 
+/// One audio embed in a line that is nothing but audio. `rect` is in content coordinates,
+/// physical pixels, and is only final after the paragraph heights are measured. The labels are
+/// shaped once per layout; `meta` shows the format (and duration once playback knows it).
+struct AudioItem {
+    url: String,
+    rect: gfx::Rect,
+    title: Buffer,
+    meta: Buffer,
+}
+
+/// A paragraph that live preview replaces with audio players.
+struct AudioRow {
+    /// Paragraph index in the buffer.
+    line: usize,
+    items: Vec<AudioItem>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popover {
     /// The formatting toolbar over selected text; `colors` shows the badge colours.
@@ -523,6 +552,16 @@ enum Zone {
     Text,
 }
 
+/// The play/pause button, progress track, volume slider or speaker of a painted audio player.
+enum AudioHit {
+    Toggle(String),
+    Seek(String, f32, gfx::Rect),
+    /// New volume, and the slider track to keep following while the button is held.
+    Volume(f32, gfx::Rect),
+    /// The speaker icon: mute or restore the last volume.
+    Mute,
+}
+
 pub struct Note {
     pub id: i64,
     pub window: Rc<Window>,
@@ -594,6 +633,9 @@ pub struct Note {
     /// Image-only paragraphs currently drawn as pictures. Empty while the caret is on such a
     /// line, so it shows its raw Markdown for editing.
     images: Vec<ImageRow>,
+    /// Audio-only paragraphs currently drawn as players. Empty while the caret is on such a
+    /// line, so it shows its raw Markdown for editing.
+    audio: Vec<AudioRow>,
     /// Tables as painted (window coordinates) with the display offset of their first row, and
     /// the one the pointer is near (it shows + buttons to add a row or a column).
     table_rects: Vec<(gfx::Rect, usize)>,
@@ -645,6 +687,12 @@ pub struct Note {
     /// Where the custom-hue strip was last drawn, and whether it's being dragged.
     hue_strip: Option<(f32, f32, f32, f32)>,
     hue_drag: bool,
+    /// The inline volume slider being dragged (its track), and when the config was last saved
+    /// during that drag, so a continuous drag writes the file at most a few times a second.
+    volume_drag: Option<gfx::Rect>,
+    volume_saved_at: Option<Instant>,
+    /// The seek bar being scrubbed: its track URL and geometry.
+    seek_drag: Option<(String, gfx::Rect)>,
     /// Floated above everything while hovered in the dock.
     peeking: bool,
     /// Pointer is inside the window.
@@ -799,6 +847,7 @@ impl Note {
             layout_caret_line: None,
             tables: Vec::new(),
             images: Vec::new(),
+            audio: Vec::new(),
             table_rects: Vec::new(),
             table_hover: None,
             table_geo: Vec::new(),
@@ -832,6 +881,9 @@ impl Note {
             pop_hover: None,
             hue_strip: None,
             hue_drag: false,
+            volume_drag: None,
+            volume_saved_at: None,
+            seek_drag: None,
             peeking: false,
             hovered: false,
             chrome: Motion::new(0.0, Feel::Quick),
@@ -1322,6 +1374,7 @@ impl Note {
         self.layout_caret_line = caret_line;
         let (spacers, thin) = self.style_tables(fonts, &text, &mut flags, width, (&pal, size, line));
         let image_bands = self.plan_images(&text, &mut flags, caret_line, width);
+        let audio_bands = self.plan_audio(&text, &mut flags, caret_line, width, fonts);
         // The shaper drops a trailing empty line; a sentinel space keeps it addressable.
         if text.is_empty() || text.ends_with('\n') {
             text.push(' ');
@@ -1370,8 +1423,14 @@ impl Note {
                 let a = attrs_for(markdown::COLLAPSED, &pal, size, line).metrics(Metrics::new(0.05, TABLE_RULE * s));
                 list.add_span(0..le - ls, &a);
             }
-            // An image paragraph reserves the picture's height; its Markdown is shaped away.
-            if let Some(band) = image_bands.get(i).copied().flatten().filter(|_| le > ls) {
+            // An image or audio paragraph reserves the media's height; its Markdown is shaped away.
+            if let Some(band) = image_bands
+                .get(i)
+                .copied()
+                .flatten()
+                .or_else(|| audio_bands.get(i).copied().flatten())
+                .filter(|_| le > ls)
+            {
                 let a = attrs_for(markdown::HIDDEN | markdown::COLLAPSED, &pal, size, line)
                     .metrics(Metrics::new(0.05, band));
                 list.add_span(0..le - ls, &a);
@@ -1391,6 +1450,7 @@ impl Note {
         self.buffer.shape_until_scroll(fonts, false);
         self.measure(fonts);
         self.place_images();
+        self.place_audio();
         self.layout_width = width;
         self.layout_dirty = false;
         self.clamp_scroll();
@@ -1794,7 +1854,10 @@ impl Note {
             let mut urls: Vec<(String, (f32, f32))> = Vec::new();
             let mut ok = true;
             for span in &spans {
-                if !line[at..span.start].trim().is_empty() || !markdown::image_url_ok(span.url) {
+                if !line[at..span.start].trim().is_empty()
+                    || !markdown::image_url_ok(span.url)
+                    || markdown::is_audio_url(span.url)
+                {
                     ok = false;
                     break;
                 }
@@ -1834,11 +1897,108 @@ impl Note {
         bands
     }
 
+    /// Finds paragraphs that are nothing but audio embeds, reserves their height and records
+    /// where each player goes. Like `plan_images`, the caret's own line stays raw for editing.
+    fn plan_audio(
+        &mut self,
+        text: &str,
+        flags: &mut [Flags],
+        caret_line: Option<usize>,
+        width: f32,
+        fonts: &mut FontSystem,
+    ) -> Vec<Option<f32>> {
+        self.audio.clear();
+        let count = text.split('\n').count();
+        let mut bands = vec![None; count];
+        let s = self.scale() * self.zoom as f32 / 100.0;
+        let height = AUDIO_H * s;
+        let pad = 4.0 * s;
+        let gap = 8.0 * s;
+        let font = self.st.font_size * s;
+        let mut ls = 0;
+        for (i, line) in text.split('\n').enumerate() {
+            let le = ls + line.len();
+            let next = le + 1;
+            let table = self.tables.iter().any(|t| t.rows.iter().any(|r| r.start == ls));
+            let code = flags.get(ls..le).is_some_and(|f| f.iter().any(|f| f & markdown::CODE != 0));
+            if Some(i) == caret_line || line.trim().is_empty() || table || code {
+                ls = next;
+                continue;
+            }
+            let spans = markdown::images(line);
+            if spans.is_empty() {
+                ls = next;
+                continue;
+            }
+            // Only a line made solely of supported audio becomes a player block; anything else
+            // keeps its text (and its links still open normally).
+            let mut at = 0;
+            let mut entries: Vec<(String, String)> = Vec::new();
+            let mut ok = true;
+            for span in &spans {
+                if !line[at..span.start].trim().is_empty() || !markdown::is_audio_url(span.url) {
+                    ok = false;
+                    break;
+                }
+                let alt = line[span.alt.clone()].trim();
+                let title = if alt.is_empty() { audio::display_name(span.url) } else { alt.to_string() };
+                entries.push((span.url.to_string(), title));
+                at = span.end;
+            }
+            if !ok || !line[at..].trim().is_empty() {
+                ls = next;
+                continue;
+            }
+            let n = entries.len() as f32;
+            let band = n * height + (n - 1.0).max(0.0) * gap + 2.0 * pad;
+            let label_w = (width - AUDIO_TEXT_X * s - 12.0 * s).max(20.0 * s);
+            let mut y = pad;
+            let mut items = Vec::with_capacity(entries.len());
+            for (url, title) in entries {
+                let status = audio::request(&url);
+                let ext = markdown::audio_ext(&url).unwrap_or("audio").to_uppercase();
+                let meta = match status {
+                    audio::Status::Pending => "Loading…".to_string(),
+                    audio::Status::Failed => "Could not load".to_string(),
+                    audio::Status::Ready => match audio::playback().filter(|p| p.url == url) {
+                        Some(p) => match p.duration {
+                            Some(d) => format!("{ext} · {}", clock(d)),
+                            None => ext,
+                        },
+                        None => ext,
+                    },
+                };
+                items.push(AudioItem {
+                    url,
+                    rect: (0.0, y, width, height),
+                    title: ellipsized(fonts, &title, font, Weight::MEDIUM, label_w),
+                    meta: ellipsized(fonts, &meta, font * 0.72, Weight::NORMAL, label_w),
+                });
+                y += height + gap;
+            }
+            markdown::mark(flags, ls..le, markdown::HIDDEN | markdown::COLLAPSED);
+            bands[i] = Some(band);
+            self.audio.push(AudioRow { line: i, items });
+            ls = next;
+        }
+        bands
+    }
+
     /// Turns an image row's paragraph-relative y into content coordinates now that the buffer
     /// has measured every paragraph.
     fn place_images(&mut self) {
         let tops: Vec<f32> = self.images.iter().map(|row| self.line_top(row.line)).collect();
         for (row, top) in self.images.iter_mut().zip(tops) {
+            for item in &mut row.items {
+                item.rect.1 += top;
+            }
+        }
+    }
+
+    /// Turns an audio row's paragraph-relative y into content coordinates.
+    fn place_audio(&mut self) {
+        let tops: Vec<f32> = self.audio.iter().map(|row| self.line_top(row.line)).collect();
+        for (row, top) in self.audio.iter_mut().zip(tops) {
             for item in &mut row.items {
                 item.rect.1 += top;
             }
@@ -2015,6 +2175,13 @@ impl Note {
 
     /// A background image came in: lay its line out at its real aspect ratio.
     pub fn images_loaded(&mut self) {
+        self.layout_dirty = true;
+        self.needs_paint = true;
+    }
+
+    /// An audio fetch finished, or playback started, paused or ended: refresh the labels and
+    /// the play/pause glyph.
+    pub fn audio_changed(&mut self) {
         self.layout_dirty = true;
         self.needs_paint = true;
     }
@@ -2324,6 +2491,11 @@ impl Note {
             self.caret_on = true;
             self.needs_paint = true;
         }
+        // Keep a visible progress bar moving without asking the idle path to spin.
+        if self.shown && self.audio.iter().any(|row| row.items.iter().any(|item| audio::is_playing(&item.url))) {
+            self.needs_paint = true;
+            wake(now + Duration::from_millis(200));
+        }
         next
     }
 
@@ -2420,6 +2592,8 @@ impl Note {
                 }
                 self.drag_select = false;
                 self.hue_drag = false;
+                self.seek_drag = None;
+                self.finish_volume_drag(shared);
                 self.sync_format_bar();
                 if self.moving.take().is_some() || matches!(self.zone(self.pointer.0, self.pointer.1), Zone::Bar) {
                     self.window.set_cursor(CursorIcon::Default);
@@ -4154,6 +4328,32 @@ impl Note {
         markdown::link_at(&self.doc.text[ls..le], off - ls)
     }
 
+    /// The audio player control under a window point: its play/pause button, or a fraction of
+    /// its progress track.
+    fn audio_hit(&self, x: f64, y: f64) -> Option<AudioHit> {
+        let (cx, cy, _, _) = self.content_rect();
+        let (px, py) = (x as f32 - cx, y as f32 - cy + self.scroll);
+        let s = self.scale();
+        for row in &self.audio {
+            for item in &row.items {
+                let c = audio_controls(item.rect, s);
+                if contains(c.button, px, py) {
+                    return Some(AudioHit::Toggle(item.url.clone()));
+                }
+                if c.volume.2 > 0.0 && contains(c.volume_hit, px, py) {
+                    return Some(AudioHit::Volume(slider_fraction(px, 0.0, c.volume), c.volume));
+                }
+                if contains(c.seek, px, py) {
+                    return Some(AudioHit::Seek(item.url.clone(), slider_fraction(px, 0.0, c.track), c.track));
+                }
+                if contains(c.speaker_hit, px, py) {
+                    return Some(AudioHit::Mute);
+                }
+            }
+        }
+        None
+    }
+
     /// Whether byte `off` sits on the line shown as raw Markdown (the caret's line while editing).
     fn raw_line_at(&self, off: usize) -> bool {
         self.caret_line() == Some(self.doc.text[..off].matches('\n').count())
@@ -4165,6 +4365,27 @@ impl Note {
             let hue = ((x - sx) / sw).clamp(0.0, 1.0) * 359.0;
             self.set_color(theme::CUSTOM + hue.round() as u16);
             self.needs_paint = true;
+        }
+    }
+
+    /// Sets the global player volume and mirrors it into `[audio] volume`. Dragging writes the
+    /// settings file at most every 250 ms; `finish_volume_drag` writes the final value.
+    fn set_player_volume(&mut self, value: f32, shared: &mut Shared) {
+        let value = (value.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        let changed = (shared.config.audio.volume - value).abs() > 0.0005;
+        shared.config.audio.volume = value;
+        audio::set_volume(value);
+        self.needs_paint = true;
+        if changed && self.volume_saved_at.is_none_or(|t| Instant::now() - t >= Duration::from_millis(250)) {
+            shared.config.save();
+            self.volume_saved_at = Some(Instant::now());
+        }
+    }
+
+    fn finish_volume_drag(&mut self, shared: &mut Shared) {
+        if self.volume_drag.take().is_some() {
+            shared.config.save();
+            self.volume_saved_at = None;
         }
     }
 
@@ -4241,10 +4462,17 @@ impl Note {
             }
             self.drag_select = false;
             self.hue_drag = false;
+            self.seek_drag = None;
+            self.finish_volume_drag(shared);
         }
         // macOS keeps sending moves to a focused window from anywhere on screen: outside the
         // note, it is simply not hovered.
-        let busy = self.resizing.is_some() || self.moving.is_some() || self.drag_select || self.hue_drag;
+        let busy = self.resizing.is_some()
+            || self.moving.is_some()
+            || self.drag_select
+            || self.hue_drag
+            || self.volume_drag.is_some()
+            || self.seek_drag.is_some();
         if !busy && !crate::input::inside(x, y, self.window.inner_size()) {
             if std::mem::take(&mut self.hovered) || self.hover.take().is_some() || self.tab_hover.take().is_some() {
                 self.needs_paint = true;
@@ -4292,6 +4520,19 @@ impl Note {
         }
         if self.hue_drag {
             self.set_hue_from(x as f32);
+            return;
+        }
+        if let Some(track) = self.volume_drag {
+            // The track is in content coordinates; the pointer is in window coordinates.
+            let (cx, _, _, _) = self.content_rect();
+            self.set_player_volume(slider_fraction(x as f32, cx, track), shared);
+            return;
+        }
+        if let Some((url, track)) = &self.seek_drag {
+            let (cx, _, _, _) = self.content_rect();
+            let url = url.clone();
+            audio::seek(&url, slider_fraction(x as f32, cx, *track));
+            self.needs_paint = true;
             return;
         }
         if !self.hovered {
@@ -4345,7 +4586,8 @@ impl Note {
             Zone::Text => {
                 let off = self.hit_window(x, y);
                 let link = !self.raw_line_at(off) && self.link_at(off).is_some();
-                if self.checkbox_at(off).is_some() || link {
+                let player = self.audio_hit(x, y).is_some();
+                if self.checkbox_at(off).is_some() || link || player {
                     CursorIcon::Pointer
                 } else {
                     CursorIcon::Text
@@ -4456,6 +4698,35 @@ impl Note {
                 self.last_click = Some((now, (x, y), count));
                 let off = self.hit_window(x, y);
                 let shift = self.mods.shift_key();
+                // A player's button or progress bar acts before the line below it starts editing;
+                // a repeated click on it is still a control click, never a text edit.
+                if !shift {
+                    if let Some(hit) = self.audio_hit(x, y) {
+                        if count == 1 {
+                            match hit {
+                                AudioHit::Toggle(url) => audio::toggle(&url),
+                                AudioHit::Seek(url, fraction, track) => {
+                                    self.seek_drag = Some((url.clone(), track));
+                                    if audio::is_current(&url) {
+                                        audio::seek(&url, fraction);
+                                    } else {
+                                        audio::toggle(&url);
+                                    }
+                                }
+                                AudioHit::Volume(value, track) => {
+                                    self.volume_drag = Some(track);
+                                    self.set_player_volume(value, shared);
+                                }
+                                AudioHit::Mute => {
+                                    let value = audio::toggle_mute();
+                                    self.set_player_volume(value, shared);
+                                }
+                            }
+                        }
+                        self.needs_paint = true;
+                        return None;
+                    }
+                }
                 // A to-do's box toggles on a single click, even on a line that also has a link.
                 if let (1, false, Some((ls, le))) = (count, shift, self.checkbox_at(off)) {
                     self.doc.toggle_check_at_line(ls, le);
@@ -5235,6 +5506,8 @@ impl Note {
         let fade = |item: &BarItem, alpha: u8| if item.fade { (alpha as f32 * bar_chrome) as u8 } else { alpha };
         let buffer = &mut self.buffer;
         let image_rows = &self.images;
+        let mut audio_rows = std::mem::take(&mut self.audio);
+        let playback = audio::playback();
         let (fonts, swash) = (&mut shared.fonts, &mut shared.swash);
 
         self.surface.paint(width, height, opacity, |data| {
@@ -5413,6 +5686,84 @@ impl Note {
                         }
                     }
                 }
+                for row in &mut audio_rows {
+                    for item in &mut row.items {
+                        let (x, y, w, h) = item.rect;
+                        let py = cy + y - scroll;
+                        if py + h < cy || py > cy + ch {
+                            continue;
+                        }
+                        let status = audio::status(&item.url);
+                        let playing = playback.as_ref().filter(|p| p.url == item.url);
+                        let paused = playing.is_some_and(|p| p.paused);
+                        let current = playing.is_some();
+                        let failed = status == audio::Status::Failed;
+                        if let Some(card) = gfx::rounded_rect(cx + x, py, w, h, 8.0 * s) {
+                            gfx::fill_path(&mut pm, &card, pal.text, if current { 12 } else { 18 });
+                            let (ink, alpha) = if failed {
+                                (pal.alert, 70)
+                            } else if current {
+                                (pal.accent, 70)
+                            } else {
+                                (pal.text, 32)
+                            };
+                            gfx::stroke_path(&mut pm, &card, s.max(1.0), ink, alpha);
+                        }
+                        let (bx, by) = (cx + x + AUDIO_BUTTON_X * s, py + h / 2.0);
+                        if let Some(c) = gfx::circle(bx, by, AUDIO_BUTTON_R * s) {
+                            let alpha = if status == audio::Status::Ready { pal.soft + 8 } else { pal.soft };
+                            gfx::fill_path(&mut pm, &c, pal.text, alpha);
+                        }
+                        match status {
+                            audio::Status::Pending => draw_icon(&mut pm, Icon::Clock, bx, by, s, pal.secondary, 220),
+                            audio::Status::Failed => draw_icon(&mut pm, Icon::SmallX, bx, by, s, pal.alert, 230),
+                            audio::Status::Ready if current && !paused => {
+                                gfx::fill_rect(&mut pm, bx - 4.0 * s, by - 5.5 * s, 2.6 * s, 11.0 * s, pal.accent, 255);
+                                gfx::fill_rect(&mut pm, bx + 1.4 * s, by - 5.5 * s, 2.6 * s, 11.0 * s, pal.accent, 255);
+                            }
+                            audio::Status::Ready => {
+                                let play =
+                                    [(bx - 3.5 * s, by - 6.0 * s), (bx + 5.5 * s, by), (bx - 3.5 * s, by + 6.0 * s)];
+                                if let Some(p) = gfx::polyline(&play, true) {
+                                    gfx::fill_path(&mut pm, &p, pal.accent, 255);
+                                }
+                            }
+                        }
+                        let controls = audio_controls(item.rect, s);
+                        let track = controls.track;
+                        let (tx0, ty0, tw, th) = (cx + track.0, cy + track.1 - scroll, track.2, track.3);
+                        gfx::fill_rect(&mut pm, tx0, ty0, tw, th, pal.text, 24);
+                        if let Some(p) = playing {
+                            if let Some(duration) = p.duration {
+                                let total = duration.as_secs_f32();
+                                let fraction =
+                                    if total > 0.0 { (p.position.as_secs_f32() / total).clamp(0.0, 1.0) } else { 0.0 };
+                                gfx::fill_rect(&mut pm, tx0, ty0, tw * fraction, th, pal.accent, 230);
+                            }
+                        }
+                        let volume = audio::volume();
+                        let slider = controls.volume;
+                        if slider.2 > 0.0 {
+                            let (vx, vy, vw, vh) = (cx + slider.0, cy + slider.1 - scroll, slider.2, slider.3);
+                            gfx::fill_rect(&mut pm, vx, vy, vw, vh, pal.text, 24);
+                            if volume > 0.0 {
+                                gfx::fill_rect(&mut pm, vx, vy, vw * volume, vh, pal.accent, 210);
+                            }
+                            if let Some(knob) = gfx::circle(vx + vw * volume, vy + vh / 2.0, 3.0 * s) {
+                                gfx::fill_path(&mut pm, &knob, pal.accent, 255);
+                            }
+                        }
+                        let level = if volume <= 0.0 {
+                            0
+                        } else if volume < 0.5 {
+                            1
+                        } else {
+                            2
+                        };
+                        let (sx, sy) = controls.speaker;
+                        draw_icon(&mut pm, Icon::Speaker(level), cx + sx, cy + sy - scroll, s, pal.secondary, 230);
+                    }
+                }
                 if let Some((row_h, col_h)) = handles {
                     for (r, vertical) in [(row_h, true), (col_h, false)] {
                         if let Some(p) = gfx::rounded_rect(r.0, r.1, r.2, r.3, 3.0 * s) {
@@ -5477,6 +5828,47 @@ impl Note {
                     if let Some(p) = gfx::rounded_rect(x, y, sw, sh, sw / 2.0) {
                         gfx::fill_path(&mut pm, &p, pal.secondary, (120.0 * chrome) as u8);
                     }
+                }
+            }
+
+            // Audio labels are drawn after the pixmap borrow above ends, so glyph blending can
+            // use the frame buffer directly like the document text does.
+            for row in &mut audio_rows {
+                for item in &mut row.items {
+                    let (x, y, w, h) = item.rect;
+                    let py = cy + y - scroll;
+                    if py + h < cy || py > cy + ch {
+                        continue;
+                    }
+                    let clip = Clip {
+                        x0: (cx + x + 2.0 * s) as i32,
+                        y0: py as i32,
+                        x1: (cx + x + w - 2.0 * s) as i32,
+                        y1: (py + h) as i32,
+                    };
+                    let tx = (cx + x + AUDIO_TEXT_X * s).round() as i32;
+                    gfx::draw_text(
+                        &mut item.title,
+                        fonts,
+                        swash,
+                        pal.text.text(255),
+                        data,
+                        width,
+                        clip,
+                        (tx, (py + 8.0 * s).round() as i32),
+                    );
+                    let meta =
+                        if audio::status(&item.url) == audio::Status::Failed { pal.alert } else { pal.secondary };
+                    gfx::draw_text(
+                        &mut item.meta,
+                        fonts,
+                        swash,
+                        meta.text(255),
+                        data,
+                        width,
+                        clip,
+                        (tx, (py + 29.0 * s).round() as i32),
+                    );
                 }
             }
 
@@ -5596,6 +5988,7 @@ impl Note {
             }
             gfx::rescale(data, width, height, appear, (kx + kw / 2.0, ky + kh / 2.0));
         });
+        self.audio = audio_rows;
     }
 }
 
@@ -5714,6 +6107,69 @@ fn image_sizes(natural: &[(f32, f32)], width: f32, s: f32) -> (Vec<(f32, f32)>, 
     (sizes, h + 2.0 * pad)
 }
 
+/// `m:ss`, or `h:mm:ss` for long tracks.
+fn clock(d: Duration) -> String {
+    let secs = d.as_secs();
+    let (m, s) = (secs / 60, secs % 60);
+    if m >= 60 {
+        format!("{}:{:02}:{s:02}", m / 60, m % 60)
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Where an audio card's controls are, in content coordinates.
+struct AudioControls {
+    /// Clickable play/pause circle.
+    button: gfx::Rect,
+    /// Painted seek progress track.
+    track: gfx::Rect,
+    /// Taller seek hit box around `track`.
+    seek: gfx::Rect,
+    /// Painted volume track.
+    volume: gfx::Rect,
+    /// Taller volume hit box around `volume`.
+    volume_hit: gfx::Rect,
+    /// Centre of the speaker icon.
+    speaker: (f32, f32),
+    /// Click box around the speaker icon.
+    speaker_hit: gfx::Rect,
+}
+
+/// A slider value from a window pointer position. `track` is in content coordinates.
+fn slider_fraction(x: f32, content_x: f32, track: gfx::Rect) -> f32 {
+    ((x - content_x - track.0) / track.2.max(1.0)).clamp(0.0, 1.0)
+}
+
+fn audio_controls(rect: gfx::Rect, s: f32) -> AudioControls {
+    let (x, y, w, h) = rect;
+    let bx = x + AUDIO_BUTTON_X * s;
+    let by = y + h / 2.0;
+    let r = AUDIO_BUTTON_R * s;
+    let button = (bx - r, by - r, 2.0 * r, 2.0 * r);
+    let row_y = y + h - 9.0 * s;
+    let speaker = (x + w - 14.0 * s, row_y + 1.5 * s);
+    let speaker_hit = (speaker.0 - 6.0 * s, speaker.1 - 6.0 * s, 12.0 * s, 12.0 * s);
+    let volume_right = speaker.0 - 10.0 * s;
+    // Leave room for the play button, labels, and the speaker; the slider gives way first, and
+    // disappears entirely on a card too narrow for it (high zoom in a narrow note).
+    let room = w - 74.0 * s;
+    let show_volume = room >= 8.0 * s;
+    let volume_w = if show_volume { room.min(AUDIO_VOLUME_W * s).max(1.0) } else { 0.0 };
+    let volume = (volume_right - volume_w, row_y, volume_w, if show_volume { 3.0 * s } else { 0.0 });
+    let volume_hit = if show_volume {
+        (volume.0 - 3.0 * s, row_y - 6.0 * s, volume.2 + 6.0 * s, 15.0 * s)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    let track_x = x + AUDIO_TEXT_X * s;
+    let track_right = if show_volume { volume.0 - 8.0 * s } else { volume_right };
+    let track_w = (track_right - track_x).max(1.0);
+    let track = (track_x, row_y, track_w, 3.0 * s);
+    let seek = (track.0 - 2.0 * s, row_y - 6.0 * s, track.2 + 4.0 * s, 15.0 * s);
+    AudioControls { button, track, seek, volume, volume_hit, speaker, speaker_hit }
+}
+
 fn attrs_for(f: Flags, pal: &Palette, size: f32, line: f32) -> Attrs<'static> {
     use markdown::*;
     let mut a = Attrs::new().family(Family::SansSerif).color(pal.text.text(255));
@@ -5770,8 +6226,8 @@ fn clean_title(title: String) -> Option<String> {
 /// The note's non-empty lines without markdown marks (rules skipped).
 fn text_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let clean = |line: &str| -> String {
-        // A page that starts with a picture is titled by its alt text, not the Markdown.
-        if let Some(alt) = markdown::image_line_text(line) {
+        // A page that starts with a picture or a player is titled by its alt text, not the Markdown.
+        if let Some(alt) = markdown::audio_line_text(line).or_else(|| markdown::image_line_text(line)) {
             return alt;
         }
         let line = &markdown::strip_marks(line);
@@ -5938,6 +6394,45 @@ fn draw_icon(pm: &mut PixmapMut, icon: Icon, cx: f32, cy: f32, s: f32, c: Rgb, a
                 gfx::stroke_path(pm, &p, 1.3 * s, c, alpha);
             }
             line(pm, &[(cx, cy - 2.8 * s), (cx, cy), (cx + 2.2 * s, cy + 1.3 * s)]);
+        }
+        Icon::Speaker(level) => {
+            // A small cone and box; waves grow with the volume and a slash marks silence.
+            let body = [
+                (cx - 6.5 * s, cy - 2.0 * s),
+                (cx - 3.0 * s, cy - 2.0 * s),
+                (cx, cy - 5.5 * s),
+                (cx, cy + 5.5 * s),
+                (cx - 3.0 * s, cy + 2.0 * s),
+                (cx - 6.5 * s, cy + 2.0 * s),
+            ];
+            if let Some(p) = gfx::polyline(&body, true) {
+                gfx::fill_path(pm, &p, c, alpha);
+            }
+            if level == 0 {
+                line(pm, &[(cx + 2.5 * s, cy - 2.5 * s), (cx + 6.0 * s, cy + 2.5 * s)]);
+                line(pm, &[(cx + 6.0 * s, cy - 2.5 * s), (cx + 2.5 * s, cy + 2.5 * s)]);
+            } else {
+                line(
+                    pm,
+                    &[
+                        (cx + 2.5 * s, cy - 3.0 * s),
+                        (cx + 4.2 * s, cy - 1.5 * s),
+                        (cx + 4.2 * s, cy + 1.5 * s),
+                        (cx + 2.5 * s, cy + 3.0 * s),
+                    ],
+                );
+                if level >= 2 {
+                    line(
+                        pm,
+                        &[
+                            (cx + 4.5 * s, cy - 5.0 * s),
+                            (cx + 6.3 * s, cy - 2.5 * s),
+                            (cx + 6.3 * s, cy + 2.5 * s),
+                            (cx + 4.5 * s, cy + 5.0 * s),
+                        ],
+                    );
+                }
+            }
         }
     }
 }
@@ -6121,5 +6616,30 @@ mod tests {
         assert!(total <= 260.0 + 0.01, "row fits: {total}");
         assert!((sizes[0].1 - sizes[1].1).abs() < 0.01, "equal heights");
         assert!((band - sizes[0].1 - 8.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn audio_titles_and_controls() {
+        assert_eq!(title_of("![Episode](file:///a.mp3)\nhello"), "Episode");
+        assert_eq!(title_of("![ ](file:///a.ogg)"), "Audio");
+        assert_eq!(clock(Duration::from_secs(5)), "0:05");
+        assert_eq!(clock(Duration::from_secs(65)), "1:05");
+        assert_eq!(clock(Duration::from_secs(3661)), "1:01:01");
+        // The button sits in the card's left margin; the seek and volume tracks stay inside it.
+        let c = audio_controls((10.0, 20.0, 300.0, 56.0), 1.0);
+        assert_eq!((c.button.0 + c.button.2 / 2.0, c.button.1 + c.button.3 / 2.0), (29.0, 48.0));
+        assert!(c.track.0 > c.button.0 + c.button.2 && c.track.0 + c.track.2 <= 310.0);
+        assert!(c.seek.3 >= c.track.3, "seeking is easier than the hairline");
+        assert!(c.volume.0 > c.track.0 + c.track.2 && c.volume.0 + c.volume.2 <= c.speaker.0);
+        assert_eq!(c.speaker.0, 296.0);
+        assert!(c.speaker_hit.2 > 0.0);
+        assert!(contains(c.speaker_hit, c.speaker.0, c.speaker.1));
+        assert!(!contains(c.volume_hit, c.speaker.0, c.speaker.1));
+        assert!(!contains(c.seek, c.speaker.0, c.speaker.1));
+        // Pointer x is a window coordinate; the track is relative to the content area.
+        let track = (100.0, 0.0, 200.0, 3.0);
+        assert!((slider_fraction(140.0, 40.0, track) - 0.0).abs() < 0.001);
+        assert!((slider_fraction(150.0, 40.0, track) - 0.05).abs() < 0.001);
+        assert_eq!(slider_fraction(400.0, 40.0, track), 1.0);
     }
 }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod audio;
 mod chime;
 mod config;
 mod desktops;
@@ -114,6 +115,9 @@ fn main() {
     // Images finish decoding on worker threads; wake the loop to lay them out.
     let proxy = Mutex::new(event_loop.create_proxy());
     image::set_wake(move || send(&proxy, app::UserEvent::Images));
+    // Audio fetches and playback changes happen off-thread; wake the loop to repaint.
+    let proxy = Mutex::new(event_loop.create_proxy());
+    audio::set_wake(move || send(&proxy, app::UserEvent::Audio));
     let proxy = Mutex::new(event_loop.create_proxy());
     GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
         if e.state == HotKeyState::Pressed {
