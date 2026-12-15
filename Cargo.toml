@@ -5,7 +5,7 @@ members = ["crates/stickit"]
 [workspace.package]
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.92"
 license = "MIT"
 description = "Tiny native sticky notes with an edge dock, reminders and markdown"
 repository = "https://github.com/shiv122/stickitt"

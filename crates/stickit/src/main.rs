@@ -30,7 +30,7 @@ mod tray;
 
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use winit::event_loop::EventLoop;
@@ -43,7 +43,9 @@ fn cannot_start(why: &str) -> ! {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let (text, title) = (wide(why), wide("Stick-itt"));
-        unsafe { MessageBoxW(0, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND) };
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND)
+        };
     }
     std::process::exit(1);
 }
@@ -133,7 +135,7 @@ fn main() {
         }
     }));
     let proxy = Mutex::new(event_loop.create_proxy());
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| send(&proxy, app::UserEvent::Menu(e.id.0))));
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| send(&proxy, app::UserEvent::Menu(e.id.0)))));
     let proxy = Mutex::new(event_loop.create_proxy());
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
