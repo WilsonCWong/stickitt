@@ -229,7 +229,7 @@ def inside(binary, directory):
         children.append(app)
         first = wait_for(lambda: notes(app.pid), 'welcome note')[0]
         wait_for(lambda: len(json.loads((directory / 'portal.json').read_text())['bindings']) == 6, 'portal shortcut binding')
-        checks.append('Wayland-session startup, GTK tray and six portal bindings')
+        checks.append('Wayland-session startup, tray and six portal bindings')
         focus(first)
         key(first, 'a', X.ControlMask)
         type_text(first, 'Linux integration note')
@@ -277,8 +277,8 @@ def inside(binary, directory):
         new_id = find_label(layout, 'New note')
         assert new_id is not None, layout
         dbus(item['owner'], menu, 'com.canonical.dbusmenu', 'Event', GLib.Variant('(isvu)', (new_id, 'clicked', GLib.Variant('i', 0), 0)))
-        wait_for(lambda: len(notes(app.pid)) == 3, 'GTK menu event forwarded into winit')
-        checks.append('real exported GTK tray menu creates a note')
+        wait_for(lambda: len(notes(app.pid)) == 3, 'tray menu event forwarded into winit')
+        checks.append('exported tray menu creates a note')
 
         clipboard = subprocess.Popen(['wl-copy', '--foreground', '--type', 'text/plain'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
         children.append(clipboard)

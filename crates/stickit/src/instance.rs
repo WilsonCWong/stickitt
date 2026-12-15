@@ -152,28 +152,31 @@ mod imp {
 #[cfg(target_os = "linux")]
 mod imp {
     use super::Instance;
+    use crate::config::GlobalAction;
+    use crate::linux::private_dir;
     use rustix::fs::{flock, FlockOperation};
     use std::fs::{self, File, OpenOptions};
     use std::io::{Read, Write};
     use std::os::unix::{
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        fs::OpenOptionsExt,
         net::{UnixListener, UnixStream},
     };
     use std::path::Path;
+    use std::sync::OnceLock;
+
+    /// What `stickit new_note` asks of the running copy: "g" and the action's number.
+    static ACTION: OnceLock<u8> = OnceLock::new();
+    static ON_ACTION: OnceLock<Box<dyn Fn(GlobalAction) + Send + Sync>> = OnceLock::new();
+
+    pub fn request(action: GlobalAction) {
+        let _ = ACTION.set(GlobalAction::ALL.iter().position(|&a| a == action).unwrap_or(0) as u8);
+    }
+
+    pub fn on_action(f: impl Fn(GlobalAction) + Send + Sync + 'static) {
+        let _ = ON_ACTION.set(Box::new(f));
+    }
 
     fn acquire_at(dir: &Path, hash: u64) -> std::io::Result<Option<Instance>> {
-        match fs::DirBuilder::new().mode(0o700).create(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-        let meta = fs::symlink_metadata(dir)?;
-        if !meta.is_dir() || meta.uid() != rustix::process::getuid().as_raw() || meta.mode() & 0o077 != 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "instance directory must be owned by this user with mode 0700",
-            ));
-        }
         let name = format!("{hash:016x}");
         let lock: File = OpenOptions::new()
             .read(true)
@@ -189,7 +192,10 @@ mod imp {
             Err(rustix::io::Errno::WOULDBLOCK) => {
                 // The owner can be between locking and binding its socket.
                 for _ in 0..20 {
-                    if UnixStream::connect(&socket).is_ok() {
+                    if let Ok(mut stream) = UnixStream::connect(&socket) {
+                        if let Some(&action) = ACTION.get() {
+                            stream.write_all(&[b'g', action])?;
+                        }
                         return Ok(None);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -207,15 +213,9 @@ mod imp {
         Ok(Some(Instance { listener: Some(listener), _lock: lock }))
     }
 
-    fn runtime_dir() -> std::path::PathBuf {
-        dirs::runtime_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join(format!("stickitt-{}", rustix::process::getuid().as_raw()))
-    }
-
     pub fn acquire(hash: u64) -> Option<Instance> {
-        let dir = runtime_dir();
-        match acquire_at(&dir, hash) {
+        let dir = private_dir().ok_or_else(|| std::io::Error::other("no private folder for the instance lock"));
+        match dir.and_then(|dir| acquire_at(&dir, hash)) {
             Ok(instance) => instance,
             Err(e) => {
                 eprintln!("stickit: cannot acquire instance lock: {e}");
@@ -225,9 +225,8 @@ mod imp {
     }
 
     pub fn poke(hash: u64) -> bool {
-        UnixStream::connect(runtime_dir().join(format!("{hash:016x}.sock")))
-            .and_then(|mut stream| stream.write_all(b"a"))
-            .is_ok()
+        let Some(dir) = private_dir() else { return false };
+        UnixStream::connect(dir.join(format!("{hash:016x}.sock"))).and_then(|mut s| s.write_all(b"a")).is_ok()
     }
 
     pub fn listen(instance: Instance, on_signal: impl Fn() + Send + 'static, on_agent: impl Fn() + Send + 'static) {
@@ -239,9 +238,14 @@ mod imp {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
-                    let mut byte = [0u8; 1];
-                    match stream.read(&mut byte) {
-                        Ok(1) if byte[0] == b'a' => on_agent(),
+                    let mut bytes = [0u8; 2];
+                    match stream.read(&mut bytes) {
+                        Ok(1) if bytes[0] == b'a' => on_agent(),
+                        Ok(2) if bytes[0] == b'g' => {
+                            if let Some((f, &action)) = ON_ACTION.get().zip(GlobalAction::ALL.get(bytes[1] as usize)) {
+                                f(action);
+                            }
+                        }
                         _ => on_signal(),
                     }
                 }
@@ -256,6 +260,7 @@ mod imp {
         #[test]
         fn lock_serializes_startup_and_recovers_stale_socket() {
             let dir = std::env::temp_dir().join(format!("stickitt-lock-test-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
             let first = acquire_at(&dir, 1).unwrap().unwrap();
             assert!(acquire_at(&dir, 1).unwrap().is_none());
             assert!(first.listener.as_ref().unwrap().accept().is_ok());
@@ -265,18 +270,11 @@ mod imp {
             drop(recovered);
             fs::remove_dir_all(dir).unwrap();
         }
-
-        #[test]
-        fn shared_directory_is_rejected() {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = std::env::temp_dir().join(format!("stickitt-lock-mode-test-{}", std::process::id()));
-            fs::create_dir(&dir).unwrap();
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(acquire_at(&dir, 1).err().unwrap().kind(), std::io::ErrorKind::PermissionDenied);
-            fs::remove_dir(dir).unwrap();
-        }
     }
 }
+
+#[cfg(target_os = "linux")]
+pub use imp::{on_action, request};
 
 /// Becomes the running copy for `key` (the database path), or, when one already runs, signals
 /// it and returns `None`.

@@ -3,6 +3,14 @@
 //! macOS a focused window keeps getting pointer moves from anywhere on screen while the matching
 //! button release can go to another window.
 
+/// Brings `window` to the front and gives it the keyboard.
+pub fn focus(window: &winit::window::Window) {
+    #[cfg(target_os = "linux")]
+    crate::linux::focus(window);
+    #[cfg(not(target_os = "linux"))]
+    window.focus_window();
+}
+
 /// The primary (left) mouse button is held right now.
 pub fn left_button_down() -> bool {
     #[cfg(windows)]

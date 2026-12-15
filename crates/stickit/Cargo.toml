@@ -10,8 +10,9 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
-winit = "0.30"
-softbuffer = "0.4"
+# X11 only on Linux (see linux.rs); the features do nothing on Windows and macOS.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
 tiny-skia = "0.12"
 cosmic-text = { version = "0.19", features = ["shape-run-cache"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -22,7 +23,6 @@ bytemuck = "1"
 springs = "0.1"
 emojis = "0.9"
 global-hotkey = "0.11"
-tray-icon = { version = "0.28", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # `stickit mcp` speaks JSON-RPC.
 serde_json = "1"
@@ -30,17 +30,14 @@ serde_json = "1"
 [build-dependencies]
 winresource = "0.1"
 
+# Linux gets its tray, shortcuts and theme over D-Bus, from linux.rs: no GTK, no async runtime.
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
-gtk = "0.18"
-x11rb = { version = "0.13", features = ["shape"] }
 rustix = { version = "1", features = ["fs", "process"] }
-ashpd = { version = "0.13", default-features = false, features = ["tokio", "global_shortcuts", "settings"] }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
-futures-util = "0.3"
-serde = { version = "1", features = ["derive"] }
-tempfile = "3"
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+x11rb = { version = "0.13", features = ["randr", "shape"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

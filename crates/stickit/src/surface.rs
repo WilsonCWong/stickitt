@@ -4,6 +4,7 @@
 //! alpha channel is real, so we draw our own continuous-corner card and soft shadow, and
 //! fully transparent pixels are click-through. On macOS the window is non-opaque and the
 //! pixels go to a Core Animation layer as a premultiplied-alpha image, to the same effect.
+//! On Linux softbuffer fills an ARGB X11 window, and the window's input shape follows the pixels.
 //! Elsewhere we fall back to softbuffer (opaque).
 //!
 //! Pixels are premultiplied B,G,R,A bytes in both cases.
@@ -365,7 +366,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
     use super::Context;
     use std::error::Error;
@@ -374,55 +375,93 @@ mod imp {
     use winit::event_loop::OwnedDisplayHandle;
     use winit::window::Window;
 
-    pub struct Surface {
-        buffer: softbuffer::Surface<OwnedDisplayHandle, Rc<Window>>,
-        #[cfg(target_os = "linux")]
-        window: Rc<Window>,
-        #[cfg(target_os = "linux")]
-        input: Vec<x11rb::protocol::xproto::Rectangle>,
-    }
+    pub struct Surface(softbuffer::Surface<OwnedDisplayHandle, Rc<Window>>);
 
     impl Surface {
         pub fn new(ctx: &Context, window: &Rc<Window>, _tool: bool) -> Result<Self, Box<dyn Error>> {
-            Ok(Self {
-                buffer: softbuffer::Surface::new(ctx, window.clone())?,
-                #[cfg(target_os = "linux")]
-                window: window.clone(),
-                #[cfg(target_os = "linux")]
-                input: Vec::new(),
-            })
+            Ok(Self(softbuffer::Surface::new(ctx, window.clone())?))
         }
 
-        pub fn pin_to_bottom(&mut self, _on: bool) {
-            #[cfg(target_os = "linux")]
-            crate::linux::pin_to_bottom(&self.window, _on);
-        }
+        pub fn pin_to_bottom(&mut self, _on: bool) {}
 
         pub fn trim(&mut self) {}
 
         pub fn paint(&mut self, w: u32, h: u32, _opacity: u8, draw: impl FnOnce(&mut [u8])) {
             let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) else { return };
-            if self.buffer.resize(nw, nh).is_err() {
+            if self.0.resize(nw, nh).is_err() {
                 return;
             }
-            let Ok(mut buf) = self.buffer.buffer_mut() else { return };
+            let Ok(mut buf) = self.0.buffer_mut() else { return };
             let data: &mut [u8] = bytemuck::cast_slice_mut(&mut buf[..]);
             data.fill(0);
             draw(data);
-            #[cfg(target_os = "linux")]
-            {
-                let input = crate::linux::input_region(data, w);
-                if input.len() != self.input.len()
-                    || input
-                        .iter()
-                        .zip(&self.input)
-                        .any(|(a, b)| (a.x, a.y, a.width, a.height) != (b.x, b.y, b.width, b.height))
-                {
-                    crate::linux::set_input_region(&self.window, &input);
-                    self.input = input;
-                }
-                crate::linux::opacity(data, _opacity);
+            let _ = buf.present();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::Context;
+    use crate::linux;
+    use std::error::Error;
+    use std::num::NonZeroU32;
+    use std::rc::Rc;
+    use winit::event_loop::OwnedDisplayHandle;
+    use winit::window::Window;
+    use x11rb::protocol::xproto::Rectangle;
+
+    type Buffer = softbuffer::Surface<OwnedDisplayHandle, Rc<Window>>;
+
+    pub struct Surface {
+        ctx: Context,
+        /// None after `trim`, until the next paint.
+        buffer: Option<Buffer>,
+        window: Rc<Window>,
+        /// Where the window takes clicks.
+        input: Vec<Rectangle>,
+    }
+
+    impl Drop for Surface {
+        fn drop(&mut self) {
+            linux::forget(&self.window);
+        }
+    }
+
+    impl Surface {
+        pub fn new(ctx: &Context, window: &Rc<Window>, _tool: bool) -> Result<Self, Box<dyn Error>> {
+            let buffer = Some(Buffer::new(ctx, window.clone())?);
+            Ok(Self { ctx: ctx.clone(), buffer, window: window.clone(), input: Vec::new() })
+        }
+
+        pub fn pin_to_bottom(&mut self, on: bool) {
+            linux::pin_to_bottom(&self.window, on);
+        }
+
+        pub fn trim(&mut self) {
+            self.buffer = None;
+        }
+
+        pub fn paint(&mut self, w: u32, h: u32, opacity: u8, draw: impl FnOnce(&mut [u8])) {
+            let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) else { return };
+            if self.buffer.is_none() {
+                self.buffer = Buffer::new(&self.ctx, self.window.clone()).ok();
             }
+            let Some(surface) = self.buffer.as_mut() else { return };
+            if surface.resize(nw, nh).is_err() {
+                return;
+            }
+            let Ok(mut buf) = surface.buffer_mut() else { return };
+            let data: &mut [u8] = bytemuck::cast_slice_mut(&mut buf[..]);
+            data.fill(0);
+            draw(data);
+            let input = linux::input_region(data, w);
+            let same = |a: &Rectangle, b: &Rectangle| (a.x, a.y, a.width, a.height) == (b.x, b.y, b.width, b.height);
+            if input.len() != self.input.len() || !input.iter().zip(&self.input).all(|(a, b)| same(a, b)) {
+                linux::set_input_region(&self.window, &input);
+                self.input = input;
+            }
+            linux::opacity(data, opacity);
             let _ = buf.present();
         }
     }

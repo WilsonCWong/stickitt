@@ -25,8 +25,8 @@
 
 https://github.com/user-attachments/assets/bf5d8cbe-f5dd-40eb-b00d-9b7fa28c3267
 
-Every note is a native window drawn in Rust, with no browser engine inside. The event loop
-sleeps when idle.
+Every note is a native window drawn in Rust, with no browser engine inside. It starts
+instantly, idles at 0% CPU and uses a few megabytes of memory.
 
 - **Write in Markdown** that formats as you type, with to-dos, tables, colours and callouts.
 - **Keep it in view**: always on top, pinned to the desktop, or folded to one line.
@@ -42,42 +42,7 @@ sleeps when idle.
 |---|---|
 | **Windows** 10 or 11 | [Installer](https://github.com/shiv122/stickitt/releases/latest) (`-windows-setup.exe`, no admin needed), or `-windows-portable.zip`: unzip and run, and everything stays in its folder |
 | **macOS** 11 or later | `brew install --cask shiv122/tap/stick-itt`, or the [`.dmg`](https://github.com/shiv122/stickitt/releases/latest) |
-
-### Linux
-
-**Linux** (X11, or a Wayland desktop with XWayland): build and package locally using the
-instructions below. Extract `Stick-itt-<version>-linux-<arch>.tar.gz`, then run
-`python3 install.py` inside it. This installs into `~/.local` and adds a desktop-menu entry;
-`./stickit` also runs directly from the extracted folder. Installation does not enable autostart.
-
-The note windows use X11/XWayland because the current window model needs absolute placement,
-hiding and stacking. **This is not a pure Wayland client.** On Wayland, global shortcuts go
-through the desktop's GlobalShortcuts portal, which may ask you to approve them. The desktop's
-choice takes precedence over suggested INI bindings. If the portal is missing, X11 shortcuts
-are attempted with an explicit warning; a desktop can limit their reach outside X11 apps.
-The clipboard prefers native Wayland data-control when supported, otherwise X11/XWayland.
-Screen-share exclusion is currently available only on Windows and macOS.
-Per-desktop notes, moving notes between desktops and the dock on every desktop use EWMH.
-On KDE/Wayland a temporary KWin script supplies the real workspace IDs (current KWin no
-longer exposes them through XWayland). It handles only windows with this application's PID
-and class, uses change signals rather than polling, and unloads when Stick-itt quits.
-The notification area needs an AppIndicator/StatusNotifier host; the dock remains available
-on desktops without one. Linux reminder sounds use the desktop theme through
-`canberra-gtk-play`, with a bundled chime as fallback through `pw-play`, `paplay` or `aplay`.
-
-For development on **Arch/CachyOS**:
-
-```sh
-sudo pacman -S --needed base-devel pkgconf gtk3 libayatana-appindicator libxkbcommon libx11 xorg-xwayland libcanberra
-# On KDE/Wayland, also use xdg-desktop-portal and xdg-desktop-portal-kde.
-cargo run --release
-```
-
-On **Debian/Ubuntu**, the build dependencies are `build-essential pkg-config libgtk-3-dev
-libayatana-appindicator3-dev libx11-dev libxkbcommon-dev`; use `xwayland`, your desktop's portal
-backend and `libcanberra-gtk3-module`/`libcanberra-gtk3-0` for desktop integration. A local
-binary requires compatible glibc/system libraries: build on the oldest distribution you intend
-to support. A package built on a rolling distribution is not a universal Linux binary.
+| **Linux** (X11, or Wayland with XWayland) | [`-linux-x86_64.tar.gz`](https://github.com/shiv122/stickitt/releases/latest): unpack it and run `python3 install.py` (installs for your user), or run `./stickit` right there |
 
 <details>
 <summary>The first launch asks for confirmation</summary>
@@ -86,6 +51,29 @@ Releases aren't code-signed with a paid certificate yet. On Windows, SmartScreen
 confirm. On macOS, the Homebrew cask takes care of it; from the `.dmg`, open
 **System Settings → Privacy & Security** and click **Open Anyway** (or run
 `xattr -dr com.apple.quarantine /Applications/Stick-itt.app`).
+
+</details>
+
+<details>
+<summary>Notes on Linux desktops</summary>
+
+Notes are X11 windows, so a Wayland desktop needs XWayland (most have it on). Nothing else has to
+be installed: no GTK, no Qt.
+
+- **Shortcuts from anywhere.** KDE and GNOME ask you to allow them the first time. On Hyprland,
+  sway, niri and others, bind keys to these commands in the desktop's own settings: `stickit
+  new_note`, `paste_as_note`, `toggle_notes`, `open_dock`, `next_profile`, `open_settings`. In
+  Hyprland, for example:
+  ```lua
+  hl.bind("CTRL + ALT + N", hl.dsp.exec_cmd("stickit new_note"))
+  ```
+- **Hyprland** floats notes without borders and keeps each on its workspace by itself when its
+  config is in Lua. It has no "always on top" or "behind windows": notes float over tiled windows.
+  With an older `hyprland.conf`, add `float` and `noborder` rules for the
+  class `dev.stickitt.Stickitt.*`.
+- **The tray icon** needs a panel that shows them; on GNOME, that is the AppIndicator extension.
+- **Reminder sounds** play through `canberra-gtk-play`, `pw-play`, `paplay` or `aplay`.
+- **Hiding from screen shares** isn't available.
 
 </details>
 

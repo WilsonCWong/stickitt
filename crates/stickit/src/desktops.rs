@@ -2,7 +2,7 @@
 //! `IVirtualDesktopManager` COM interface, desktops identified by GUID strings. macOS: Spaces,
 //! identified by their space id; whether a window is on the current Space is public API, which
 //! Space it is on and moving it are CoreGraphics calls looked up at runtime (when a macOS
-//! release drops them, notes simply stay where they are). Elsewhere every call is a no-op.
+//! release drops them, notes simply stay where they are). Linux: workspaces, see [`crate::linux`].
 
 use winit::window::Window;
 
@@ -46,7 +46,7 @@ impl Desktops {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(not(target_os = "linux"))]
 pub use imp::hwnd;
 
 /// Shows `window` on every desktop (macOS: every Space, full-screen apps included), or only on
@@ -416,64 +416,34 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use crate::linux::{self, x11};
-    use winit::window::Window;
-    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    use crate::linux;
+    pub use crate::linux::xid as hwnd;
 
     pub struct Manager;
-
-    pub fn hwnd(window: &Window) -> Option<u32> {
-        linux::xid(window)
-    }
 
     impl Manager {
         pub fn new() -> Self {
             Self
         }
+
         pub fn of(&self, window: u32) -> Option<String> {
-            if crate::kwin::active() {
-                return crate::kwin::of(window)?.first().cloned();
-            }
-            Some(x11()?.desktop(window)?.to_string())
+            linux::desktop_of(window)
         }
+
         pub fn is_current(&self, window: u32) -> Option<bool> {
-            if crate::kwin::active() {
-                let desktops = crate::kwin::of(window)?;
-                return Some(desktops.is_empty() || crate::kwin::current().is_some_and(|d| desktops.contains(&d)));
-            }
-            let x = x11()?;
-            let desktop = x.cardinal(window, x.atoms._NET_WM_DESKTOP)?;
-            Some(desktop == u32::MAX || Some(desktop) == x.current_desktop())
+            Some(linux::desktops()?.shown.contains(&linux::desktop_of(window)?))
         }
+
         pub fn move_to(&self, window: u32, desktop: &str) -> bool {
-            if crate::kwin::active() {
-                return crate::kwin::move_id(window, Some(desktop));
-            }
-            let (Some(x), Ok(desktop)) = (x11(), desktop.parse::<u32>()) else { return false };
-            // The all-desktops sentinel is reserved for show_on_all, not a saved desktop id.
-            desktop != u32::MAX && x.move_to(window, desktop)
+            linux::move_to(window, desktop)
         }
+
         pub fn of_foreground(&self) -> Option<String> {
-            if crate::kwin::active() {
-                return crate::kwin::current();
-            }
-            // The root's current desktop also works while a native Wayland app has focus.
-            Some(x11()?.current_desktop()?.to_string())
+            Some(linux::desktops()?.current.clone())
         }
+
         pub fn list(&self) -> Vec<(String, Option<String>)> {
-            if let Some(desktops) = crate::kwin::list() {
-                return desktops;
-            }
-            let Some(x) = x11() else { return Vec::new() };
-            let count = x.cardinal(x.root, x.atoms._NET_NUMBER_OF_DESKTOPS).unwrap_or(0);
-            let names = x
-                .conn
-                .get_property(false, x.root, x.atoms._NET_DESKTOP_NAMES, AtomEnum::ANY, 0, 4096)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .map(|p| p.value)
-                .unwrap_or_default();
-            linux::names(&names, count)
+            linux::desktops().map(|d| d.all.clone()).unwrap_or_default()
         }
     }
 }

@@ -29,22 +29,22 @@ settings in `data` beside itself. The Windows installer needs [Inno Setup 6](htt
 without publishing, run the **Release** workflow by hand from the Actions tab; it keeps the files
 as workflow artifacts.
 
-## Linux desktop checks
+## Linux
 
-`python3 scripts/test-linux.py` starts a disposable nested KWin/XWayland desktop and a private
-D-Bus session. It exercises editing, persistence/relaunch, actual exported GTK tray menus,
-window modes, transparent input regions, clipboard, workspaces, themes and reminder sound
-fallback. It also checks that headless MCP edits reach the running GUI through the instance
-socket, including when the database is addressed by a symlink. The permission portal is
-simulated; its real permission dialog still belongs to your desktop. Dependencies:
-`kwin_wayland`, `dbus-run-session`, `xdotool`, `wl-copy`, `wl-paste` and Python
-GObject/Xlib (Pillow additionally saves a picture of the test note). Logs, a test database and
-the verification result are kept in the printed temporary directory. It never edits your own
-notes or workspaces and never plays audio on your speakers.
+Building needs only Rust and a C compiler; the X11 libraries are loaded at run time. The
+platform code is in `linux.rs` and `linux/`:
 
-`python3 scripts/test-linux-package.py` checks installation, reinstalling and launching the
-desktop entry from a temporary prefix containing spaces and special characters. It needs
-Python GObject and `desktop-file-validate`. Neither test installs into your normal user prefix.
+- `bus.rs` is a small D-Bus client, and `session.rs` the one thread that waits on it, for the
+  tray (`tray.rs`), shortcuts and dark mode (`portal.rs`) and KDE's desktops (`kwin.rs`).
+- `hypr.rs` talks to Hyprland's socket, and `keys.rs` grabs shortcuts on X11.
+
+To keep the app small, nothing there polls, and toolkits and async runtimes stay out.
+
+`python3 scripts/test-linux.py` runs the app in a nested, disposable KWin session with a private
+D-Bus: editing, MCP edits, the tray menu, clipboard, window modes, desktops, theme and reminder
+sounds. It needs `kwin_wayland`, `dbus-run-session`, `xdotool`, `wl-copy` and Python's GObject
+and Xlib modules, and never touches your own notes. `python3 scripts/test-linux-package.py`
+checks the installer in a temporary folder.
 
 ## Pictures and icons
 
@@ -61,7 +61,7 @@ platform are generated from `assets/icon.png` (1024×1024) with `python scripts/
 ## Performance
 
 `stickit --bench 30 [--big]` opens sample notes in memory. `scripts/measure.ps1` (Windows) and
-`scripts/measure.sh` (macOS) report startup time, memory and idle CPU with it.
+`scripts/measure.sh` (macOS, Linux) report startup time, memory and idle CPU with it.
 
 ## Debugging
 

@@ -14,5 +14,4 @@ install -m755 "${CARGO_TARGET_DIR:-target}/release/stickit" "$stage/$bundle/stic
 install -m755 packaging/linux/install.py "$stage/$bundle/install.py"
 install -m644 packaging/linux/dev.stickitt.Stickitt.desktop assets/icon.png assets/icon-64.png LICENSE README.md "$stage/$bundle/"
 tar -C "$stage" -czf "dist/$bundle.tar.gz" "$bundle"
-(cd dist && sha256sum "$bundle.tar.gz" > "$bundle.tar.gz.sha256")
 printf '%s\n' "dist/$bundle.tar.gz"
