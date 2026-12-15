@@ -3,10 +3,19 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The folder exports go to: the configured one, or Documents/Stick-itt.
+/// The folder exports go to: the configured one, or Documents/Stick-itt (`exports` beside a
+/// portable copy, which also resolves relative paths).
 pub fn folder(configured: &str) -> PathBuf {
-    if !configured.trim().is_empty() {
-        return PathBuf::from(configured.trim());
+    folder_of(configured, crate::paths::portable().as_deref())
+}
+
+fn folder_of(configured: &str, portable: Option<&Path>) -> PathBuf {
+    let configured = configured.trim();
+    if let Some(app) = portable {
+        return app.join(if configured.is_empty() { "exports" } else { configured });
+    }
+    if !configured.is_empty() {
+        return PathBuf::from(configured);
     }
     dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("Stick-itt")
 }
@@ -100,6 +109,17 @@ pub fn reveal(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_portable_copy_exports_into_its_own_folder() {
+        let app = Path::new("app");
+        assert_eq!(folder_of("", Some(app)), app.join("exports"));
+        assert_eq!(folder_of("my notes", Some(app)), app.join("my notes"));
+        let elsewhere = std::env::temp_dir();
+        assert_eq!(folder_of(&elsewhere.to_string_lossy(), Some(app)), elsewhere);
+        assert_eq!(folder_of("my notes", None), Path::new("my notes"));
+        assert!(folder_of("", None).ends_with("Stick-itt"));
+    }
 
     #[test]
     fn file_names_are_safe() {
