@@ -6,6 +6,7 @@ mod capture;
 mod chime;
 mod config;
 mod desktops;
+mod displays;
 mod dock;
 mod editor;
 mod export;
@@ -17,6 +18,7 @@ mod markdown;
 mod mcp;
 mod motion;
 mod note;
+mod paths;
 mod popover;
 mod reminder;
 mod store;
@@ -33,15 +35,17 @@ use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use winit::event_loop::EventLoop;
 
-/// Where notes and settings live. Builds before the rename used a "Stick-it" folder: it is
-/// moved on first launch, or kept in use if it can't be moved (e.g. the old copy is running).
-fn data_dir() -> PathBuf {
-    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    let (dir, old) = (base.join("Stick-itt"), base.join("Stick-it"));
-    if !dir.exists() && old.is_dir() && std::fs::rename(&old, &dir).is_err() {
-        return old;
+/// Reports a startup failure (a message box on Windows) and exits.
+fn cannot_start(why: &str) -> ! {
+    eprintln!("stickit: {why}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let (text, title) = (wide(why), wide("Stick-itt"));
+        unsafe { MessageBoxW(0, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND) };
     }
-    dir
+    std::process::exit(1);
 }
 
 /// Appends every panic (message and source location) to `path`, besides the usual stderr report.
@@ -85,7 +89,7 @@ fn main() {
     if shots.is_some() {
         bench = Some(0);
     }
-    let data_dir = data_dir();
+    let data_dir = paths::data_dir();
     // A crash leaves its message in the data folder: a bundled app has no terminal to show it.
     log_panics(data_dir.join("stickit.log"));
     let db_path = db_path.unwrap_or_else(|| data_dir.join("stickit.db"));
@@ -108,10 +112,7 @@ fn main() {
     let store = if bench.is_some() { store::Store::in_memory() } else { store::Store::open(&db_path) };
     let store = match store {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("stickit: cannot open database: {e}");
-            std::process::exit(1);
-        }
+        Err(e) => cannot_start(&format!("Stick-itt can't open its notes: {e}")),
     };
     let config_path =
         if bench.is_some() { config_path } else { Some(config_path.unwrap_or_else(|| data_dir.join("stickit.ini"))) };
@@ -139,6 +140,8 @@ fn main() {
             send(&proxy, app::UserEvent::TrayClick);
         }
     }));
+    let proxy = Mutex::new(event_loop.create_proxy());
+    displays::on_change(move || send(&proxy, app::UserEvent::DisplaysChanged));
     if let Some(instance) = instance {
         let proxy = Mutex::new(event_loop.create_proxy());
         let agent = Mutex::new(event_loop.create_proxy());

@@ -40,7 +40,7 @@ instantly, idles at 0% CPU and uses a few megabytes of memory.
 
 | | |
 |---|---|
-| **Windows** 10 or 11 | [Installer](https://github.com/shiv122/stickitt/releases/latest) (`-windows-setup.exe`, no admin needed) or the portable `.exe` |
+| **Windows** 10 or 11 | [Installer](https://github.com/shiv122/stickitt/releases/latest) (`-windows-setup.exe`, no admin needed), or `-windows-portable.zip`: unzip and run, and everything stays in its folder |
 | **macOS** 11 or later | `brew install --cask shiv122/tap/stick-itt`, or the [`.dmg`](https://github.com/shiv122/stickitt/releases/latest) |
 
 <details>
@@ -183,7 +183,7 @@ Add `stickit mcp` to your agent:
 
 ```sh
 # Claude Code (Windows, installed with the installer)
-claude mcp add stickit -- "%LOCALAPPDATA%\Programs\Stick-itt\stickit.exe" mcp
+claude mcp add stickit -- "%LOCALAPPDATA%\Programs\Stick-itt\Stick-itt.exe" mcp
 # Claude Code (macOS)
 claude mcp add stickit -- /Applications/Stick-itt.app/Contents/MacOS/stickit mcp
 ```
@@ -215,7 +215,8 @@ out of screen shares and screenshots, `[notes.fade]` fades notes you aren't usin
 
 Stick-itt makes no network connections and has no account. Your notes are one SQLite file,
 `stickit.db`, next to the settings: in `%APPDATA%\Stick-itt` on Windows and
-`~/Library/Application Support/Stick-itt` on macOS. Copy that folder to back them up.
+`~/Library/Application Support/Stick-itt` on macOS. The portable version keeps them in `data`,
+next to the app. Copy that folder to back them up.
 
 ## Development
 

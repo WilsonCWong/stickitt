@@ -20,10 +20,11 @@ As the release workflow builds them:
 
 ```sh
 bash scripts/package-macos.sh       # dist/Stick-itt-<version>-macos.dmg and .zip (universal)
-pwsh scripts/package-windows.ps1    # dist/Stick-itt-<version>-windows-setup.exe and -portable.exe
+pwsh scripts/package-windows.ps1    # dist/Stick-itt-<version>-windows-setup.exe, -portable.zip and -portable.exe
 ```
 
-The Windows installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php). To test packaging
+The portable `.zip` is the app with `portable.txt` next to it, which makes it keep its notes and
+settings in `data` beside itself. The Windows installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php). To test packaging
 without publishing, run the **Release** workflow by hand from the Actions tab; it keeps the files
 as workflow artifacts.
 
@@ -57,6 +58,6 @@ platform are generated from `assets/icon.png` (1024×1024) with `python scripts/
 2. Tag and push: `git tag v0.1.2 && git push origin v0.1.2`.
 
 The release workflow runs CI, builds the macOS app and the Windows installer and portable
-`.exe`, publishes a GitHub release with checksums, and updates the cask in
+builds, publishes a GitHub release with checksums, and updates the cask in
 [shiv122/homebrew-tap](https://github.com/shiv122/homebrew-tap). The cask update needs a
 `HOMEBREW_TAP_TOKEN` repository secret with write access to the tap.

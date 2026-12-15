@@ -5,6 +5,7 @@ Stick-itt keeps every setting in one commented file, `stickit.ini`, next to your
 | | Folder |
 |---|---|
 | Windows | `%APPDATA%\Stick-itt\` |
+| Windows, portable | `data\`, next to `Stick-itt.exe` |
 | macOS | `~/Library/Application Support/Stick-itt/` |
 
 Open it with **Settings…** in the dock's right-click menu or the tray menu, or with
@@ -29,7 +30,7 @@ are added to the file when you update Stick-itt (the old file is kept as `sticki
 | `undo_seconds` | `6` | How long the "Note deleted · Undo" toast stays |
 | `history` | `5` | Earlier versions kept per note, `0`–`20`; `0` keeps none. A version is kept at most every five minutes of editing, the oldest go first, and lowering this drops the extras. Delete one from the History menu with its bin button. |
 | `hide_from_screen_share` | `false` | Keep notes and the dock out of screen shares, recordings and screenshots; you still see them. Windows 10 2004 or later (older versions show them black). On macOS, apps using the newest capture APIs may still see them. |
-| `export_folder` | `default` | Where exports go; `default` is `Documents/Stick-itt` |
+| `export_folder` | `default` | Where exports go; `default` is `Documents/Stick-itt`, or `exports` next to a portable copy |
 
 ## Notes
 
