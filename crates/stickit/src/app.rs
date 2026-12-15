@@ -35,6 +35,9 @@ const DEFAULT_FRAME: Duration = Duration::from_micros(16_667);
 /// edits apply live.
 const CONFIG_POLL: Duration = Duration::from_millis(700);
 const CONFIG_WATCH: Duration = Duration::from_secs(30 * 60);
+/// Re-placing the dock after the displays change, while the system still moves windows.
+const DISPLAY_POLL: Duration = Duration::from_millis(250);
+const DISPLAY_SETTLE: Duration = Duration::from_secs(3);
 /// How often old entries are dropped from the text shaping cache.
 const SHAPE_CACHE_TRIM: Duration = Duration::from_secs(5);
 /// This long after the last paint the app counts as idle and gives memory back (see `trim_idle`).
@@ -100,6 +103,8 @@ pub enum UserEvent {
     DesktopsChanged,
     /// `stickit mcp` queued edits from an AI agent.
     AgentEdits,
+    /// A display was connected, disconnected or changed.
+    DisplaysChanged,
 }
 
 pub struct App {
@@ -146,6 +151,8 @@ pub struct App {
     titles_stale: bool,
     /// Watching stickit.ini for saves until then; next check at the second instant.
     config_watch: Option<(Instant, Instant)>,
+    /// Re-placing the dock until then; next at the second instant.
+    displays_settling: Option<(Instant, Instant)>,
     /// `--shots`: rendering the README's pictures.
     shots: Option<Shots>,
 }
@@ -193,6 +200,7 @@ impl App {
             dock_stale: true,
             titles_stale: true,
             config_watch: None,
+            displays_settling: None,
             shots,
         };
         app.reload_model();
@@ -1028,6 +1036,7 @@ impl ApplicationHandler<UserEvent> for App {
                 Dock::open(el, ctx, self.dock_style(), view).map_err(|e| eprintln!("stickit: no dock: {e}")).ok();
             if let Some(dock) = self.dock.as_ref() {
                 crate::capture::hide(&dock.window, self.shared.config.general.hide_from_capture);
+                crate::displays::watch(&dock.window);
             }
         }
         self.reload_model();
@@ -1127,6 +1136,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.open_dock();
             }
             UserEvent::AgentEdits => self.run_agent_edits(el),
+            UserEvent::DisplaysChanged => {
+                let now = Instant::now();
+                self.displays_settling = Some((now + DISPLAY_SETTLE, now));
+            }
             UserEvent::Relaunched => {
                 self.show_notes();
                 self.open_dock();
@@ -1215,6 +1228,17 @@ impl ApplicationHandler<UserEvent> for App {
             let hidden = self.hidden_notes();
             if let Some(tray) = self.tray.as_mut() {
                 tray.set_hidden_notes(hidden);
+            }
+        }
+        if let Some((until, at)) = self.displays_settling {
+            if now >= at {
+                if let Some(dock) = self.dock.as_mut() {
+                    dock.displays_changed();
+                }
+                self.displays_settling = (now < until).then_some((until, now + DISPLAY_POLL));
+            }
+            if let Some((_, at)) = self.displays_settling {
+                wake(at);
             }
         }
         let pending = self.dock.as_mut().and_then(|dock| {

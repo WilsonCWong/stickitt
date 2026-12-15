@@ -64,8 +64,8 @@ pub fn show_on_all(window: &Window, on: bool) {
 mod imp {
     use std::ffi::c_void;
     use std::ptr::null_mut;
-    use windows_sys::core::{GUID, HRESULT};
-    use windows_sys::Win32::Foundation::{BOOL, HWND};
+    use windows_sys::core::{BOOL, GUID, HRESULT};
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -89,7 +89,7 @@ mod imp {
 
     pub fn hwnd(window: &Window) -> Option<HWND> {
         match window.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get() as HWND),
             _ => None,
         }
     }
@@ -132,7 +132,7 @@ mod imp {
 
         pub fn of_foreground(&self) -> Option<String> {
             let fg = unsafe { GetForegroundWindow() };
-            (fg != 0).then(|| self.of(fg)).flatten()
+            (!fg.is_null()).then(|| self.of(fg)).flatten()
         }
 
         /// The desktops Explorer lists (`VirtualDesktopIDs`, 16-byte GUIDs in order) with the
@@ -140,7 +140,9 @@ mod imp {
         pub fn list(&self) -> Vec<(String, Option<String>)> {
             const KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops";
             let Some(ids) = registry(KEY, "VirtualDesktopIDs", RRF_RT_REG_BINARY) else { return Vec::new() };
-            ids.chunks_exact(16)
+            ids.as_chunks::<16>()
+                .0
+                .iter()
                 .map(|b| {
                     let g = GUID {
                         data1: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
@@ -150,7 +152,7 @@ mod imp {
                     };
                     let id = format_guid(&g);
                     let name = registry(&format!("{KEY}\\Desktops\\{id}"), "Name", RRF_RT_REG_SZ).and_then(|raw| {
-                        let wide: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                        let wide: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
                         let name = String::from_utf16_lossy(&wide).trim_end_matches('\0').trim().to_string();
                         (!name.is_empty()).then_some(name)
                     });

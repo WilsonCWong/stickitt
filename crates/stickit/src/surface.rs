@@ -148,17 +148,25 @@ mod imp {
             let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
                 return Err("not a Win32 window".into());
             };
-            let hwnd = handle.hwnd.get();
+            let hwnd = handle.hwnd.get() as HWND;
             unsafe {
                 let keep = WS_EX_LAYERED | if tool { WS_EX_TOOLWINDOW } else { 0 };
                 SetWindowSubclass(hwnd, Some(keep_layered), 1, keep as usize);
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | keep as isize);
-                let dc = CreateCompatibleDC(0);
-                if dc == 0 {
+                let dc = CreateCompatibleDC(null_mut());
+                if dc.is_null() {
                     return Err("CreateCompatibleDC failed".into());
                 }
-                Ok(Self { keep: keep as usize, hwnd, dc, bitmap: 0, old: 0, bits: null_mut(), size: (0, 0) })
+                Ok(Self {
+                    keep: keep as usize,
+                    hwnd,
+                    dc,
+                    bitmap: null_mut(),
+                    old: null_mut(),
+                    bits: null_mut(),
+                    size: (0, 0),
+                })
             }
         }
 
@@ -188,9 +196,9 @@ mod imp {
                     ..std::mem::zeroed()
                 };
                 let mut bits = null_mut();
-                self.bitmap = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, 0, 0);
-                if self.bitmap == 0 || bits.is_null() {
-                    self.bitmap = 0;
+                self.bitmap = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                if self.bitmap.is_null() || bits.is_null() {
+                    self.bitmap = null_mut();
                     return false;
                 }
                 self.old = SelectObject(self.dc, self.bitmap);
@@ -206,10 +214,10 @@ mod imp {
         }
 
         unsafe fn release_bitmap(&mut self) {
-            if self.bitmap != 0 {
+            if !self.bitmap.is_null() {
                 SelectObject(self.dc, self.old);
                 DeleteObject(self.bitmap);
-                self.bitmap = 0;
+                self.bitmap = null_mut();
                 self.bits = null_mut();
             }
         }
@@ -231,7 +239,7 @@ mod imp {
                     SourceConstantAlpha: opacity,
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
-                UpdateLayeredWindow(self.hwnd, 0, null(), &size, self.dc, &origin, 0, &blend, ULW_ALPHA);
+                UpdateLayeredWindow(self.hwnd, null_mut(), null(), &size, self.dc, &origin, 0, &blend, ULW_ALPHA);
             }
         }
     }

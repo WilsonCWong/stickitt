@@ -11,6 +11,7 @@
 //! from `[dock]` in `stickit.ini`. While tucked away the window shrinks to a few pixels.
 
 use crate::config::{DockStyle, ListHeaders, Side};
+use crate::displays::{self, Display};
 use crate::gfx::{self, Clip, Rect};
 use crate::motion::{Feel, Motion};
 use crate::note::{ellipsized, label_width, small_label, Shared};
@@ -23,7 +24,7 @@ use std::error::Error;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tiny_skia::PixmapMut;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
@@ -299,8 +300,9 @@ pub struct Dock {
     pub needs_paint: bool,
     /// A command produced while animating (the hovered note changed under a still pointer).
     pub pending: Option<DockCmd>,
-    /// Monitor origin and size (physical) and scale.
-    monitor: (PhysicalPosition<i32>, PhysicalSize<u32>, f64),
+    display: Display,
+    /// The display it was dragged to, if not the primary.
+    home: Option<String>,
 }
 
 /// Text to draw: buffer, colour, position and clip.
@@ -327,8 +329,6 @@ impl Dock {
         style: DockStyle,
         view: View,
     ) -> Result<Dock, Box<dyn Error>> {
-        let mon = el.primary_monitor().or_else(|| el.available_monitors().next()).ok_or("no monitor")?;
-        let monitor = (mon.position(), mon.size(), mon.scale_factor());
         let attrs = Window::default_attributes()
             // macOS: a see-through window (our pixels carry the alpha).
             .with_transparent(cfg!(any(target_os = "macos", target_os = "linux")))
@@ -352,6 +352,8 @@ impl Dock {
         let window = Rc::new(el.create_window(attrs)?);
         #[cfg(target_os = "linux")]
         crate::linux::utility(&window);
+        let displays = displays::list(&window);
+        let display = displays::pick(&displays, None, PhysicalPosition::new(0, 0)).ok_or("no monitor")?.clone();
         // The edge tab is there on every desktop (macOS Spaces, full-screen apps included).
         crate::desktops::show_on_all(&window, true);
         let surface = Surface::new(ctx, &window, true)?;
@@ -392,7 +394,8 @@ impl Dock {
             dark,
             needs_paint: true,
             pending: None,
-            monitor,
+            display,
+            home: None,
         };
         dock.apply_geometry();
         dock.window.set_visible(true);
@@ -487,7 +490,7 @@ impl Dock {
     }
 
     fn scale(&self) -> f32 {
-        self.monitor.2 as f32
+        self.display.scale as f32
     }
 
     fn right(&self) -> bool {
@@ -686,7 +689,7 @@ impl Dock {
     // ---- geometry ---------------------------------------------------------------------------
 
     fn max_body(&self) -> f32 {
-        self.monitor.1.height as f32 * 0.75
+        self.display.size.height as f32 * 0.75
     }
 
     /// How far a column item slides off-screen while tucked away.
@@ -748,7 +751,7 @@ impl Dock {
             let w = st.trigger_width.max(st.tab_width + 2.0);
             ((w * s).ceil() as u32, (st.trigger_height.max(st.tab_height) * s).ceil() as u32)
         };
-        let (pos, size, _) = self.monitor;
+        let (pos, size) = (self.display.pos, self.display.size);
         let x = if self.right() { pos.x + size.width as i32 - w as i32 } else { pos.x };
         let centre = pos.y + (size.height as f32 * self.style.position) as i32;
         let y = (centre - h as i32 / 2).clamp(pos.y, (pos.y + size.height as i32 - h as i32).max(pos.y));
@@ -757,7 +760,11 @@ impl Dock {
             // macOS resizes from the bottom-left corner: put the top-left back at once, or the
             // dock jumps for a frame while it slides to its place.
             let top_left = self.window.outer_position().ok();
-            let _ = self.window.request_inner_size(PhysicalSize::new(w, h));
+            let _ = self.window.request_inner_size(if cfg!(target_os = "macos") {
+                Size::from(PhysicalSize::new(w, h).to_logical::<f64>(self.display.scale))
+            } else {
+                Size::from(PhysicalSize::new(w, h))
+            });
             if let Some(p) = top_left.filter(|_| cfg!(target_os = "macos")) {
                 self.window.set_outer_position(p);
             }
@@ -767,7 +774,12 @@ impl Dock {
                 sx.to(x as f32);
                 sy.to(y as f32);
             }
-            None => self.window.set_outer_position(PhysicalPosition::new(x, y)),
+            // macOS: winit would convert with the scale of the display the window is leaving.
+            None => self.window.set_outer_position(if cfg!(target_os = "macos") {
+                Position::from(PhysicalPosition::new(x, y).to_logical::<f64>(self.display.scale))
+            } else {
+                Position::from(PhysicalPosition::new(x, y))
+            }),
         }
         self.clamp_scroll();
         self.needs_paint = true;
@@ -841,7 +853,7 @@ impl Dock {
 
     fn shown_tiles(&self) -> usize {
         let st = &self.style;
-        let fit = (self.monitor.1.height as f32 / self.scale() * 0.75
+        let fit = (self.display.size.height as f32 / self.scale() * 0.75
             - 2.0 * self.style.tile_padding
             - SEPARATOR
             - st.tile_size)
@@ -1083,7 +1095,7 @@ impl Dock {
                 self.tab_drag = Some((start_y, start_pos, true));
                 self.window.set_cursor(CursorIcon::Move);
                 crate::input::show_cursor(CursorIcon::Move);
-                let height = self.monitor.1.height.max(1) as f32;
+                let height = self.display.size.height.max(1) as f32;
                 self.style.position = (start_pos + dy as f32 / height).clamp(0.05, 0.95);
                 self.apply_geometry();
             }
@@ -1266,6 +1278,18 @@ impl Dock {
         Some(cmd)
     }
 
+    /// Puts the dock back on its edge after the displays changed.
+    pub fn displays_changed(&mut self) {
+        if self.drag.is_some() || self.tab_drag.is_some() {
+            return;
+        }
+        let displays = displays::list(&self.window);
+        let Some(d) = displays::pick(&displays, self.home.as_deref(), self.display.pos) else { return };
+        self.display = d.clone();
+        self.snap = None;
+        self.apply_geometry();
+    }
+
     /// Drops a dragged dock: nearest left/right edge of the monitor under the pointer.
     fn drop_dock(&mut self) -> Option<DockCmd> {
         let (gx, gy) = self.drag.take()?;
@@ -1273,13 +1297,14 @@ impl Dock {
         crate::input::show_cursor(CursorIcon::Default);
         let pos = self.window.outer_position().ok()?;
         let (px, py) = (pos.x + gx as i32, pos.y + gy as i32);
-        if let Some(m) = self.window.available_monitors().find(|m| {
-            let (p, s) = (m.position(), m.size());
+        if let Some(d) = displays::list(&self.window).into_iter().find(|d| {
+            let (p, s) = (d.pos, d.size);
             px >= p.x && px < p.x + s.width as i32 && py >= p.y && py < p.y + s.height as i32
         }) {
-            self.monitor = (m.position(), m.size(), m.scale_factor());
+            self.home = (!d.primary).then(|| d.id.clone());
+            self.display = d;
         }
-        let (mp, ms, _) = self.monitor;
+        let (mp, ms) = (self.display.pos, self.display.size);
         let side = if px < mp.x + ms.width as i32 / 2 { Side::Left } else { Side::Right };
         let position = ((py - mp.y) as f32 / ms.height as f32).clamp(0.08, 0.92);
         self.style.side = side;
@@ -1451,7 +1476,7 @@ impl Dock {
                 self.needs_paint = true;
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.monitor.2 = *scale_factor;
+                self.display.scale = *scale_factor;
                 self.apply_geometry();
             }
             WindowEvent::CursorEntered { .. } => {
