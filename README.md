@@ -5,7 +5,7 @@
 <h1 align="center">Stick-itt</h1>
 
 <p align="center">
-  <b>Tiny, intuitive sticky notes for Windows and macOS.</b><br>
+  <b>Tiny, intuitive sticky notes for Linux, Windows and macOS.</b><br>
   Native, fast, and local only: no account, no cloud.
 </p>
 
@@ -42,6 +42,7 @@ instantly, idles at 0% CPU and uses a few megabytes of memory.
 |---|---|
 | **Windows** 10 or 11 | [Installer](https://github.com/shiv122/stickitt/releases/latest) (`-windows-setup.exe`, no admin needed), or `-windows-portable.zip`: unzip and run, and everything stays in its folder |
 | **macOS** 11 or later | `brew install --cask shiv122/tap/stick-itt`, or the [`.dmg`](https://github.com/shiv122/stickitt/releases/latest) |
+| **Linux** (X11, or Wayland with XWayland) | [`-linux-x86_64.tar.gz`](https://github.com/shiv122/stickitt/releases/latest): unpack it and run `python3 install.py` (installs for your user), or run `./stickit` right there |
 
 <details>
 <summary>The first launch asks for confirmation</summary>
@@ -50,6 +51,29 @@ Releases aren't code-signed with a paid certificate yet. On Windows, SmartScreen
 confirm. On macOS, the Homebrew cask takes care of it; from the `.dmg`, open
 **System Settings → Privacy & Security** and click **Open Anyway** (or run
 `xattr -dr com.apple.quarantine /Applications/Stick-itt.app`).
+
+</details>
+
+<details>
+<summary>Notes on Linux desktops</summary>
+
+Notes are X11 windows, so a Wayland desktop needs XWayland (most have it on). Nothing else has to
+be installed: no GTK, no Qt.
+
+- **Shortcuts from anywhere.** KDE and GNOME ask you to allow them the first time. On Hyprland,
+  sway, niri and others, bind keys to these commands in the desktop's own settings: `stickit
+  new_note`, `paste_as_note`, `toggle_notes`, `open_dock`, `next_profile`, `open_settings`. In
+  Hyprland, for example:
+  ```lua
+  hl.bind("CTRL + ALT + N", hl.dsp.exec_cmd("stickit new_note"))
+  ```
+- **Hyprland** floats notes without borders and keeps each on its workspace by itself when its
+  config is in Lua. It has no "always on top" or "behind windows": notes float over tiled windows.
+  With an older `hyprland.conf`, add `float` and `noborder` rules for the
+  class `dev.stickitt.Stickitt.*`.
+- **The tray icon** needs a panel that shows them; on GNOME, that is the AppIndicator extension.
+- **Reminder sounds** play through `canberra-gtk-play`, `pw-play`, `paplay` or `aplay`.
+- **Hiding from screen shares** isn't available.
 
 </details>
 
@@ -155,7 +179,7 @@ Right-click it for **profiles** (sets of lists, such as Work and Home), **lists*
 
 ### Virtual desktops
 
-Each note stays on the virtual desktop (Windows) or Space (macOS) it was made on, and the dock
+Each note stays on the virtual desktop (Linux/Windows) or Space (macOS) it was made on, and the dock
 is on every desktop. Pick a note from another desktop in the dock to bring it here, or send a
 note elsewhere with ⋯ → **Move to desktop**.
 
@@ -215,7 +239,8 @@ out of screen shares and screenshots, `[notes.fade]` fades notes you aren't usin
 
 Stick-itt makes no network connections and has no account. Your notes are one SQLite file,
 `stickit.db`, next to the settings: in `%APPDATA%\Stick-itt` on Windows and
-`~/Library/Application Support/Stick-itt` on macOS. The portable version keeps them in `data`,
+`~/Library/Application Support/Stick-itt` on macOS and
+`~/.local/share/Stick-itt` on Linux. The portable version keeps them in `data`,
 next to the app. Copy that folder to back them up.
 
 ## Development

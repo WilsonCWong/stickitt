@@ -568,6 +568,8 @@ impl Note {
         if let Some((x, y)) = placed_at {
             attrs = attrs.with_position(PhysicalPosition::new(x, y));
         }
+        #[cfg(target_os = "linux")]
+        let attrs = crate::linux::attributes(attrs, &format!("note-{}", rec.id));
         #[cfg(windows)]
         {
             use winit::platform::windows::WindowAttributesExtWindows;
@@ -582,9 +584,16 @@ impl Note {
         }
 
         let window = Rc::new(el.create_window(attrs)?);
+        #[cfg(target_os = "linux")]
+        {
+            crate::linux::created(&window, &format!("note-{}", rec.id), false);
+            if let Some(id) = crate::linux::xid(&window) {
+                rec.desktop.as_deref().map(|d| crate::linux::move_to(id, d));
+            }
+        }
         crate::capture::hide(&window, shared.config.general.hide_from_capture);
         window.set_ime_allowed(true);
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         crate::desktops::show_on_all(&window, !shared.config.desktops.per_desktop);
         let surface = Surface::new(ctx, &window, false)?;
         let dark = crate::theme::is_dark(window.theme());
@@ -694,7 +703,7 @@ impl Note {
         // Paint before showing so the window never flashes white. Notes hidden with × stay hidden.
         note.render(shared);
         if note.shown {
-            note.window.set_visible(true);
+            note.set_visible(true);
             note.reapply_click_area();
         }
         Ok(note)
@@ -745,7 +754,7 @@ impl Note {
         self.expanded = true;
         self.view_dirty = true;
         self.needs_paint = true;
-        self.window.focus_window();
+        crate::input::focus(&self.window);
     }
 
     fn collapse(&mut self) {
@@ -1046,7 +1055,7 @@ impl Note {
         if self.collapsed() {
             self.expand();
         } else {
-            self.window.focus_window();
+            crate::input::focus(&self.window);
         }
     }
 
@@ -1789,11 +1798,13 @@ impl Note {
         if sound {
             crate::chime::play();
         }
-        self.window.set_visible(true);
+        #[cfg(target_os = "linux")]
+        crate::linux::focus_next(true);
+        self.set_visible(true);
         self.reapply_click_area();
         self.window.set_minimized(false);
         self.apply_level();
-        self.window.focus_window();
+        crate::input::focus(&self.window);
         self.window.request_user_attention(Some(UserAttentionType::Critical));
         self.start_wiggle();
         self.needs_paint = true;
@@ -1834,6 +1845,21 @@ impl Note {
         self.pop = Some((line_start, m));
     }
 
+    fn set_visible(&self, on: bool) {
+        #[cfg(target_os = "linux")]
+        {
+            let stacking = match self.mode {
+                _ if self.ringing || self.peeking => 1,
+                Mode::Normal => 0,
+                Mode::OnTop => 1,
+                Mode::Desktop => -1,
+            };
+            crate::linux::set_visible(&self.window, on, stacking);
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.window.set_visible(on);
+    }
+
     /// Stacking from the mode, unless a reminder is ringing or the dock is previewing the note.
     /// "On desktop" also pins the window under everything, even when clicked.
     fn apply_level(&mut self) {
@@ -1868,7 +1894,7 @@ impl Note {
                 self.popover = (self.popover != Some(Popover::Icons)).then_some(Popover::Icons);
                 if self.popover.is_some() {
                     // Typing searches right away, without clicking into the field first.
-                    self.window.focus_window();
+                    crate::input::focus(&self.window);
                 }
                 self.pop_hover = None;
                 self.icon_query.clear();
@@ -1888,7 +1914,7 @@ impl Note {
                     self.popover = None;
                 } else {
                     // Typing a time works right away.
-                    self.window.focus_window();
+                    crate::input::focus(&self.window);
                     // Start from the current reminder's day and repeat.
                     let now = Local::now();
                     self.remind_query.clear();
@@ -2018,7 +2044,7 @@ impl Note {
         if self.hiding && !self.opacity.moving() {
             self.hiding = false;
             self.shown = false;
-            self.window.set_visible(false);
+            self.set_visible(false);
         }
 
         if let Some(base) = self.wiggle {
@@ -2076,6 +2102,22 @@ impl Note {
             );
         }
         if self.collapsed() {
+            if let WindowEvent::KeyboardInput { event, is_synthetic: false, .. } = event {
+                if event.state == ElementState::Pressed {
+                    if let Some(
+                        action @ (NoteAction::Quit
+                        | NoteAction::CloseNote
+                        | NoteAction::DeleteNote
+                        | NoteAction::ToggleCompact
+                        | NoteAction::NewNote
+                        | NoteAction::OpenSettings
+                        | NoteAction::CycleMode),
+                    ) = shared.config.note_action(event, self.mods)
+                    {
+                        return self.run_action(action, shared);
+                    }
+                }
+            }
             if let Some(result) = self.handle_compact(event) {
                 return result;
             }
@@ -2090,6 +2132,11 @@ impl Note {
                 let page = !self.collapsed() && self.extra_h == 0;
                 if page && logical.width >= MIN_SIZE.0 - 1.0 && logical.height >= MIN_SIZE.1 - 1.0 {
                     self.full_size = logical;
+                }
+                // X11 tells of a move only when the size stayed the same.
+                #[cfg(target_os = "linux")]
+                if let Some(p) = self.window.outer_position().ok().filter(|_| self.placed_at.is_some()) {
+                    self.placed_at = Some((p.x, p.y));
                 }
                 self.layout_dirty = true;
                 self.dirty = true;
@@ -2489,7 +2536,7 @@ impl Note {
         self.popover = None;
         self.table_menu = None;
         self.editing = true;
-        self.window.focus_window();
+        crate::input::focus(&self.window);
         self.changed(shared, true);
     }
 
@@ -2524,7 +2571,7 @@ impl Note {
             self.add_table_row(&grid, 0);
         }
         self.editing = true;
-        self.window.focus_window();
+        crate::input::focus(&self.window);
         self.changed(shared, true);
         None
     }
@@ -4134,6 +4181,11 @@ impl Note {
         let nx = if west { pos.x + w0 - w } else { pos.x };
         let ny = if north { pos.y + h0 - h } else { pos.y };
         let resized = self.window.inner_size() != PhysicalSize::new(w as u32, h as u32);
+        #[cfg(target_os = "linux")]
+        if resized {
+            // `Resized` follows, and paints it.
+            return crate::linux::resize_from(&self.window, (nx, ny), (w as u32, h as u32), west, north);
+        }
         if resized {
             let _ = self.window.request_inner_size(PhysicalSize::new(w as u32, h as u32));
         }
@@ -4514,7 +4566,7 @@ impl Note {
         }
         if shown != self.shown {
             self.shown = shown;
-            self.window.set_visible(shown);
+            self.set_visible(shown);
             self.needs_paint = shown;
         }
     }
@@ -4532,14 +4584,16 @@ impl Note {
             self.opacity.animate_to(1.0, Feel::Smooth);
         }
         self.shown = true;
-        self.window.set_visible(true);
+        #[cfg(target_os = "linux")]
+        crate::linux::focus_next(focus);
+        self.set_visible(true);
         self.reapply_click_area();
         self.window.set_minimized(false);
         self.bring_on_screen();
         self.peeking = false;
         self.apply_level();
         if focus {
-            self.window.focus_window();
+            crate::input::focus(&self.window);
             self.start_wiggle();
         }
         self.needs_paint = true;

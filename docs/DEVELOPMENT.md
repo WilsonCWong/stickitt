@@ -21,12 +21,30 @@ As the release workflow builds them:
 ```sh
 bash scripts/package-macos.sh       # dist/Stick-itt-<version>-macos.dmg and .zip (universal)
 pwsh scripts/package-windows.ps1    # dist/Stick-itt-<version>-windows-setup.exe, -portable.zip and -portable.exe
+bash scripts/package-linux.sh       # dist/Stick-itt-<version>-linux-<arch>.tar.gz and checksum
 ```
 
 The portable `.zip` is the app with `portable.txt` next to it, which makes it keep its notes and
 settings in `data` beside itself. The Windows installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php). To test packaging
 without publishing, run the **Release** workflow by hand from the Actions tab; it keeps the files
 as workflow artifacts.
+
+## Linux
+
+Building needs only Rust and a C compiler; the X11 libraries are loaded at run time. The
+platform code is in `linux.rs` and `linux/`:
+
+- `bus.rs` is a small D-Bus client, and `session.rs` the one thread that waits on it, for the
+  tray (`tray.rs`), shortcuts and dark mode (`portal.rs`) and KDE's desktops (`kwin.rs`).
+- `hypr.rs` talks to Hyprland's socket, and `keys.rs` grabs shortcuts on X11.
+
+To keep the app small, nothing there polls, and toolkits and async runtimes stay out.
+
+`python3 scripts/test-linux.py` runs the app in a nested, disposable KWin session with a private
+D-Bus: editing, MCP edits, the tray menu, clipboard, window modes, desktops, theme and reminder
+sounds. It needs `kwin_wayland`, `dbus-run-session`, `xdotool`, `wl-copy` and Python's GObject
+and Xlib modules, and never touches your own notes. `python3 scripts/test-linux-package.py`
+checks the installer in a temporary folder.
 
 ## Pictures and icons
 
@@ -43,7 +61,7 @@ platform are generated from `assets/icon.png` (1024×1024) with `python scripts/
 ## Performance
 
 `stickit --bench 30 [--big]` opens sample notes in memory. `scripts/measure.ps1` (Windows) and
-`scripts/measure.sh` (macOS) report startup time, memory and idle CPU with it.
+`scripts/measure.sh` (macOS, Linux) report startup time, memory and idle CPU with it.
 
 ## Debugging
 
