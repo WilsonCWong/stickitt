@@ -405,7 +405,11 @@ impl Dock {
             use winit::platform::windows::WindowAttributesExtWindows;
             attrs.with_skip_taskbar(true)
         };
+        #[cfg(target_os = "linux")]
+        let attrs = crate::linux::attributes(attrs, "dock");
         let window = Rc::new(el.create_window(attrs)?);
+        #[cfg(target_os = "linux")]
+        crate::linux::created(&window, "dock", true);
         let displays = displays::list(&window);
         let display = at
             .as_ref()
@@ -458,6 +462,9 @@ impl Dock {
             home,
         };
         dock.apply_geometry();
+        #[cfg(target_os = "linux")]
+        crate::linux::set_visible(&dock.window, true, 1);
+        #[cfg(not(target_os = "linux"))]
         dock.window.set_visible(true);
         Ok(dock)
     }
@@ -552,7 +559,7 @@ impl Dock {
         let open = !self.want_open;
         self.start(open);
         if open {
-            self.window.focus_window();
+            crate::input::focus(&self.window);
         }
     }
 
@@ -823,7 +830,10 @@ impl Dock {
         } else {
             let st = &self.style;
             let w = st.trigger_width.max(st.tab_width + 2.0);
-            ((w * s).ceil() as u32, (st.trigger_height.max(st.tab_height) * s).ceil() as u32)
+            // Hyprland makes no window narrower than 20 px. The rest of it is see-through, so
+            // it isn't in the way.
+            let min = if cfg!(target_os = "linux") { 20 } else { 1 };
+            (((w * s).ceil() as u32).max(min), (st.trigger_height.max(st.tab_height) * s).ceil() as u32)
         };
         let (pos, size) = (self.display.pos, self.display.size);
         let x = if self.right() { pos.x + size.width as i32 - w as i32 } else { pos.x };
@@ -1343,7 +1353,7 @@ impl Dock {
                 let kind = if hit == Hit::AddProfile { InputKind::Profile } else { InputKind::List };
                 self.input = Some((kind, String::new()));
                 // Typing needs keyboard focus; the dock never takes it otherwise.
-                self.window.focus_window();
+                crate::input::focus(&self.window);
                 self.apply_geometry();
                 return None;
             }

@@ -2,7 +2,7 @@
 //! `IVirtualDesktopManager` COM interface, desktops identified by GUID strings. macOS: Spaces,
 //! identified by their space id; whether a window is on the current Space is public API, which
 //! Space it is on and moving it are CoreGraphics calls looked up at runtime (when a macOS
-//! release drops them, notes simply stay where they are). Elsewhere every call is a no-op.
+//! release drops them, notes simply stay where they are). Linux: workspaces, see [`crate::linux`].
 
 use winit::window::Window;
 
@@ -46,6 +46,7 @@ impl Desktops {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 pub use imp::hwnd;
 
 /// Shows `window` on every desktop (macOS: every Space, full-screen apps included), or only on
@@ -53,7 +54,9 @@ pub use imp::hwnd;
 pub fn show_on_all(window: &Window, on: bool) {
     #[cfg(target_os = "macos")]
     imp::show_on_all(window, on);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    crate::linux::show_on_all(window, on);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = (window, on);
 }
 
@@ -411,7 +414,41 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod imp {
+    use crate::linux;
+    pub use crate::linux::xid as hwnd;
+
+    pub struct Manager;
+
+    impl Manager {
+        pub fn new() -> Self {
+            Self
+        }
+
+        pub fn of(&self, window: u32) -> Option<String> {
+            linux::desktop_of(window)
+        }
+
+        pub fn is_current(&self, window: u32) -> Option<bool> {
+            Some(linux::desktops()?.shown.contains(&linux::desktop_of(window)?))
+        }
+
+        pub fn move_to(&self, window: u32, desktop: &str) -> bool {
+            linux::move_to(window, desktop)
+        }
+
+        pub fn of_foreground(&self) -> Option<String> {
+            Some(linux::desktops()?.current.clone())
+        }
+
+        pub fn list(&self) -> Vec<(String, Option<String>)> {
+            linux::desktops().map(|d| d.all.clone()).unwrap_or_default()
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
     use winit::window::Window;
 

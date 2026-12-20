@@ -42,14 +42,14 @@ pub fn watch(window: &Window) {
     imp::watch(window);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-fn changed() {
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) fn changed() {
     if let Some(f) = ON_CHANGE.get() {
         f();
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn from_winit(window: &Window) -> Vec<Display> {
     let primary = window.primary_monitor();
     window
@@ -147,7 +147,15 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod imp {
+    pub(super) use crate::linux::displays as list;
+
+    /// `linux::start` listens.
+    pub fn watch(_: &winit::window::Window) {}
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
     pub(super) use super::from_winit as list;
 
