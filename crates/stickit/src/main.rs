@@ -1,17 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod app;
 mod audio;
+mod capture;
 mod chime;
 mod config;
 mod desktops;
 mod dock;
 mod editor;
+mod export;
 mod gfx;
+mod icons;
 mod image;
 mod input;
 mod instance;
 mod markdown;
+mod mcp;
 mod motion;
 mod note;
 mod popover;
@@ -63,8 +68,11 @@ fn main() {
     let mut db_path: Option<PathBuf> = None;
     let mut config_path: Option<PathBuf> = None;
     let mut shots: Option<PathBuf> = None;
+    let mut mcp = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            // Serve the notes to an AI agent over MCP (stdin/stdout), instead of running the app.
+            "mcp" => mcp = true,
             "--bench" => bench = args.next().and_then(|n| n.parse().ok()),
             // With --bench: long, richly formatted notes in larger windows.
             "--big" => big = true,
@@ -83,11 +91,18 @@ fn main() {
     // A crash leaves its message in the data folder: a bundled app has no terminal to show it.
     log_panics(data_dir.join("stickit.log"));
     let db_path = db_path.unwrap_or_else(|| data_dir.join("stickit.db"));
+    let instance_key = std::path::absolute(&db_path).unwrap_or_else(|_| db_path.clone());
+    if mcp {
+        // The settings are read, never rewritten, from here.
+        let ini = config_path.unwrap_or_else(|| data_dir.join("stickit.ini"));
+        let config = config::Config::parse(&std::fs::read_to_string(ini).unwrap_or_default());
+        std::process::exit(mcp::serve(&db_path, &instance_key, &config));
+    }
     // One copy per database; launching again just brings up the running one.
     let instance = if bench.is_some() {
         None
     } else {
-        match instance::acquire(&std::path::absolute(&db_path).unwrap_or_else(|_| db_path.clone())) {
+        match instance::acquire(&instance_key) {
             Some(i) => Some(i),
             None => return,
         }
@@ -134,9 +149,13 @@ fn main() {
     }));
     if let Some(instance) = instance {
         let proxy = Mutex::new(event_loop.create_proxy());
-        instance.listen(move || send(&proxy, app::UserEvent::Relaunched));
+        let agent = Mutex::new(event_loop.create_proxy());
+        instance
+            .listen(move || send(&proxy, app::UserEvent::Relaunched), move || send(&agent, app::UserEvent::AgentEdits));
     }
     let bench = bench.map(|notes| app::Bench { notes, big });
+    // Keep only the newest `history` versions of each note (the setting may have been lowered).
+    let _ = store.prune_history(config.general.history);
     let mut app = app::App::new(store, bench, shots.map(app::Shots::new), config);
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("stickit: {e}");

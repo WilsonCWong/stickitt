@@ -262,17 +262,45 @@ pub fn draw_text(
     data: &mut [u8],
     stride: u32,
     clip: Clip,
+    origin: (i32, i32),
+) {
+    draw_text_hung(buffer, fonts, swash, base, data, stride, clip, origin, &[]);
+}
+
+/// How far a laid-out run sits right of where cosmic-text put it: a paragraph's wrapped lines
+/// (not its first) are indented by its `hang` (list items and quotes line up under their text).
+pub fn hang_of(hang: &[f32], run: &cosmic_text::LayoutRun) -> f32 {
+    if run.glyphs.first().is_some_and(|g| g.start > 0) {
+        hang.get(run.line_i).copied().unwrap_or(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// `draw_text`, with each paragraph's wrapped lines indented by `hang` (see `hang_of`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_hung(
+    buffer: &mut Buffer,
+    fonts: &mut FontSystem,
+    swash: &mut SwashCache,
+    base: Color,
+    data: &mut [u8],
+    stride: u32,
+    clip: Clip,
     (ox, oy): (i32, i32),
+    hang: &[f32],
 ) {
     buffer.shape_until_scroll(fonts, false);
     let mut rects = RectSink { data, stride, clip, ox, oy };
     for run in buffer.layout_runs() {
+        let dx = hang_of(hang, &run);
+        rects.ox = ox + dx.round() as i32;
         for glyph in run.glyphs {
             let color = glyph.color_opt.unwrap_or(base);
             if color.a() == 0 {
                 continue;
             }
-            let pg = glyph.physical((0.0, run.line_y), 1.0);
+            let pg = glyph.physical((dx, run.line_y), 1.0);
             swash.with_pixels(fonts, pg.cache_key, color, |x, y, c| {
                 let a = (c.a() as u32 * color.a() as u32 / 255) as u8;
                 let c = Color::rgba(c.r(), c.g(), c.b(), a);
@@ -299,15 +327,16 @@ impl Renderer for RectSink<'_> {
     fn glyph(&mut self, _: PhysicalGlyph, _: Color) {}
 }
 
-/// Rectangles covering the text between two cursors, in buffer coordinates.
-pub fn span_rects(buffer: &Buffer, a: Cursor, b: Cursor) -> Vec<(f32, f32, f32, f32)> {
+/// Rectangles covering the text between two cursors, in buffer coordinates, with wrapped
+/// lines indented by `hang` (see `hang_of`).
+pub fn span_rects(buffer: &Buffer, a: Cursor, b: Cursor, hang: &[f32]) -> Vec<(f32, f32, f32, f32)> {
     // `LayoutRun::highlight` treats runs outside [a.line, b.line] as fully selected.
     buffer
         .layout_runs()
         .filter(|run| run.line_i >= a.line && run.line_i <= b.line)
         .flat_map(|run| {
-            let (top, h) = (run.line_top, run.line_height);
-            run.highlight(a, b).map(move |(x, w)| (x, top, w, h)).collect::<Vec<_>>()
+            let (top, h, dx) = (run.line_top, run.line_height, hang_of(hang, &run));
+            run.highlight(a, b).map(move |(x, w)| (x + dx, top, w, h)).collect::<Vec<_>>()
         })
         .collect()
 }

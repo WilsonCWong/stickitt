@@ -74,41 +74,77 @@ pub enum SlashKind {
     Divider,
     /// Starts an `@` reminder token.
     Reminder,
+    /// Starts a `[[note link]]` (its note list opens).
+    Link,
     /// Opens the icon picker.
     Icon,
 }
 
 pub struct SlashItem {
     pub label: &'static str,
-    /// Short glyph shown in the item's tile.
+    /// The item's icon (see `icons`).
     pub tile: &'static str,
     /// Extra words the filter matches.
     pub aliases: &'static str,
     pub kind: SlashKind,
 }
 
-pub const SLASH: [SlashItem; 14] = [
-    SlashItem { label: "Text", tile: "T", aliases: "plain paragraph", kind: SlashKind::Text },
+pub const SLASH: [SlashItem; 15] = [
+    SlashItem { label: "Text", tile: crate::icons::TEXT, aliases: "plain paragraph", kind: SlashKind::Text },
     SlashItem {
         label: "To-do list",
-        tile: "☐",
+        tile: crate::icons::TODO,
         aliases: "todo check task checkbox",
         kind: SlashKind::Prefix("- [ ] "),
     },
-    SlashItem { label: "Heading 1", tile: "H1", aliases: "h1 title", kind: SlashKind::Prefix("# ") },
-    SlashItem { label: "Heading 2", tile: "H2", aliases: "h2 subtitle", kind: SlashKind::Prefix("## ") },
-    SlashItem { label: "Heading 3", tile: "H3", aliases: "h3", kind: SlashKind::Prefix("### ") },
-    SlashItem { label: "Bulleted list", tile: "•", aliases: "bullet unordered ul", kind: SlashKind::Prefix("- ") },
-    SlashItem { label: "Numbered list", tile: "1.", aliases: "number ordered ol", kind: SlashKind::Prefix("1. ") },
-    SlashItem { label: "Quote", tile: "❝", aliases: "blockquote callout", kind: SlashKind::Prefix("> ") },
-    SlashItem { label: "Table", tile: "▦", aliases: "table grid columns rows", kind: SlashKind::Table },
+    SlashItem { label: "Heading 1", tile: crate::icons::H1, aliases: "h1 title", kind: SlashKind::Prefix("# ") },
+    SlashItem { label: "Heading 2", tile: crate::icons::H2, aliases: "h2 subtitle", kind: SlashKind::Prefix("## ") },
+    SlashItem { label: "Heading 3", tile: crate::icons::H3, aliases: "h3", kind: SlashKind::Prefix("### ") },
     SlashItem {
-        label: "Callout", tile: "💡", aliases: "callout tip note info box", kind: SlashKind::Prefix("> 💡 ")
+        label: "Bulleted list",
+        tile: crate::icons::BULLETS,
+        aliases: "bullet unordered ul",
+        kind: SlashKind::Prefix("- "),
     },
-    SlashItem { label: "Code", tile: "</>", aliases: "code block snippet", kind: SlashKind::CodeBlock },
-    SlashItem { label: "Divider", tile: "—", aliases: "hr line separator rule", kind: SlashKind::Divider },
-    SlashItem { label: "Reminder", tile: "⏰", aliases: "remind alarm time date due", kind: SlashKind::Reminder },
-    SlashItem { label: "Icon", tile: "☺", aliases: "emoji page icon", kind: SlashKind::Icon },
+    SlashItem {
+        label: "Numbered list",
+        tile: crate::icons::NUMBERS,
+        aliases: "number ordered ol",
+        kind: SlashKind::Prefix("1. "),
+    },
+    SlashItem {
+        label: "Quote",
+        tile: crate::icons::QUOTE,
+        aliases: "blockquote callout",
+        kind: SlashKind::Prefix("> "),
+    },
+    SlashItem { label: "Table", tile: crate::icons::TABLE, aliases: "table grid columns rows", kind: SlashKind::Table },
+    SlashItem {
+        label: "Callout",
+        tile: crate::icons::CALLOUT,
+        aliases: "callout tip note info box",
+        kind: SlashKind::Prefix("> 💡 "),
+    },
+    SlashItem { label: "Code", tile: crate::icons::CODE, aliases: "code block snippet", kind: SlashKind::CodeBlock },
+    SlashItem {
+        label: "Divider",
+        tile: crate::icons::DIVIDER,
+        aliases: "hr line separator rule",
+        kind: SlashKind::Divider,
+    },
+    SlashItem {
+        label: "Link to note",
+        tile: crate::icons::NOTE,
+        aliases: "link note page reference wiki",
+        kind: SlashKind::Link,
+    },
+    SlashItem {
+        label: "Reminder",
+        tile: crate::icons::REMINDER,
+        aliases: "remind alarm time date due",
+        kind: SlashKind::Reminder,
+    },
+    SlashItem { label: "Icon", tile: crate::icons::SMILE, aliases: "emoji page icon", kind: SlashKind::Icon },
 ];
 
 /// Items matching `query` (case-insensitive prefix of any word in the label or aliases).
@@ -143,6 +179,8 @@ mod tests {
         let labels = |q: &str| filter(q).into_iter().map(|i| SLASH[i].label).collect::<Vec<_>>();
         assert_eq!(labels("").len(), SLASH.len());
         assert_eq!(labels("todo"), ["To-do list"]);
+        assert_eq!(labels("link"), ["Link to note"]);
+        assert!(labels("note").contains(&"Link to note"));
         assert_eq!(labels("h2"), ["Heading 2"]);
         assert_eq!(labels("head"), ["Heading 1", "Heading 2", "Heading 3"]);
         assert_eq!(labels("list"), ["To-do list", "Bulleted list", "Numbered list"]);

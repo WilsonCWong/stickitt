@@ -8,6 +8,9 @@ use std::path::Path;
 pub struct Instance {
     #[cfg(windows)]
     event: isize,
+    /// Signalled by `stickit mcp` when it has queued an edit.
+    #[cfg(windows)]
+    agent: isize,
     #[cfg(unix)]
     listener: Option<std::os::unix::net::UnixListener>,
 }
@@ -21,8 +24,11 @@ fn key_hash(key: &Path) -> u64 {
 #[cfg(windows)]
 mod imp {
     use super::Instance;
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
     fn wide(s: &str) -> Vec<u16> {
@@ -38,7 +44,8 @@ mod imp {
         let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         if mutex == 0 || !exists {
             // The mutex handle is kept open (leaked) until the process ends.
-            return Some(Instance { event });
+            let agent = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&format!("{base}-agent")).as_ptr()) };
+            return Some(Instance { event, agent });
         }
         if event != 0 {
             unsafe {
@@ -50,28 +57,46 @@ mod imp {
         None
     }
 
-    pub fn listen(instance: Instance, on_signal: impl Fn() + Send + 'static) {
-        let event = instance.event;
+    /// Wakes the copy running under `hash` to apply queued agent edits; false if none runs.
+    pub fn poke(hash: u64) -> bool {
+        let name = wide(&format!("Local\\Stick-itt-{hash:016x}-agent"));
+        let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
         if event == 0 {
-            return;
+            return false;
         }
-        std::thread::Builder::new()
-            .name("stickit-instance".into())
-            .spawn(move || loop {
-                if unsafe { WaitForSingleObject(event, INFINITE) } != WAIT_OBJECT_0 {
-                    return;
-                }
-                on_signal();
-            })
-            .ok();
+        unsafe {
+            SetEvent(event);
+            CloseHandle(event);
+        }
+        true
+    }
+
+    pub fn listen(instance: Instance, on_signal: impl Fn() + Send + 'static, on_agent: impl Fn() + Send + 'static) {
+        let wait = |event: isize, name: &str, f: Box<dyn Fn() + Send>| {
+            if event == 0 {
+                return;
+            }
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || loop {
+                    if unsafe { WaitForSingleObject(event, INFINITE) } != WAIT_OBJECT_0 {
+                        return;
+                    }
+                    f();
+                })
+                .ok();
+        };
+        wait(instance.event, "stickit-instance", Box::new(on_signal));
+        wait(instance.agent, "stickit-agent", Box::new(on_agent));
     }
 }
 
 /// macOS and other Unixes: the running copy listens on a per-user socket; a second launch
-/// connects to it, which is the signal.
+/// connects to it, which is the signal. `stickit mcp` connects and sends "a" (agent edits).
 #[cfg(unix)]
 mod imp {
     use super::Instance;
+    use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
 
@@ -90,14 +115,24 @@ mod imp {
         Some(Instance { listener: UnixListener::bind(&path).ok() })
     }
 
-    pub fn listen(instance: Instance, on_signal: impl Fn() + Send + 'static) {
+    /// Wakes the copy running under `hash` to apply queued agent edits; false if none runs.
+    pub fn poke(hash: u64) -> bool {
+        UnixStream::connect(socket(hash)).and_then(|mut s| s.write_all(b"a")).is_ok()
+    }
+
+    pub fn listen(instance: Instance, on_signal: impl Fn() + Send + 'static, on_agent: impl Fn() + Send + 'static) {
         let Some(listener) = instance.listener else { return };
         std::thread::Builder::new()
             .name("stickit-instance".into())
             .spawn(move || {
                 for stream in listener.incoming() {
-                    if stream.is_ok() {
-                        on_signal();
+                    let Ok(mut stream) = stream else { continue };
+                    // A relaunch connects and closes; `stickit mcp` sends "a" first.
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+                    let mut byte = [0u8; 1];
+                    match stream.read(&mut byte) {
+                        Ok(1) if byte[0] == b'a' => on_agent(),
+                        _ => on_signal(),
                     }
                 }
             })
@@ -117,13 +152,26 @@ pub fn acquire(key: &Path) -> Option<Instance> {
     }
 }
 
+/// Wakes the copy running for `key` to apply agent edits queued in the database; false when no
+/// copy is running.
+pub fn poke(key: &Path) -> bool {
+    #[cfg(any(windows, unix))]
+    return imp::poke(key_hash(key));
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = key;
+        false
+    }
+}
+
 impl Instance {
-    /// Calls `on_signal` (on a background thread) whenever another launch is redirected here.
-    pub fn listen(self, on_signal: impl Fn() + Send + 'static) {
+    /// Calls `on_signal` (on a background thread) whenever another launch is redirected here,
+    /// and `on_agent` when `stickit mcp` has queued edits.
+    pub fn listen(self, on_signal: impl Fn() + Send + 'static, on_agent: impl Fn() + Send + 'static) {
         #[cfg(any(windows, unix))]
-        imp::listen(self, on_signal);
+        imp::listen(self, on_signal, on_agent);
         #[cfg(not(any(windows, unix)))]
-        let _ = on_signal;
+        let _ = (on_signal, on_agent);
     }
 }
 

@@ -46,6 +46,8 @@ impl Desktops {
     }
 }
 
+pub use imp::hwnd;
+
 /// Shows `window` on every desktop (macOS: every Space, full-screen apps included), or only on
 /// its own. Windows does this through the taskbar entry instead (see `Note::set_taskbar`).
 pub fn show_on_all(window: &Window, on: bool) {

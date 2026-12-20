@@ -99,7 +99,7 @@ enum Subject {
     Dock(View, bool),
 }
 
-const SCENES: [(&str, Subject); 15] = [
+const SCENES: [(&str, Subject); 18] = [
     ("note", Subject::Note(0, None)),
     ("note-menu", Subject::Note(0, Some("more"))),
     ("note-reminder", Subject::Note(0, Some("remind"))),
@@ -115,6 +115,9 @@ const SCENES: [(&str, Subject); 15] = [
     ("dock", Subject::Dock(View::Detailed, false)),
     ("dock-icons", Subject::Dock(View::Icons, false)),
     ("dock-menu", Subject::Dock(View::Detailed, true)),
+    ("note-history", Subject::Note(0, Some("history"))),
+    ("note-link", Subject::Note(0, Some("link"))),
+    ("note-hint", Subject::Note(0, Some("hint"))),
 ];
 
 pub struct Shots {
@@ -178,13 +181,20 @@ pub(super) fn step(app: &mut App, el: &ActiveEventLoop) -> Option<Instant> {
     if now < shots.at {
         return Some(shots.at);
     }
-    let next = match shots.step {
+    let mut next = match shots.step {
         Some(step) => {
             capture(app, step);
             step + 1
         }
         None => 0,
     };
+    // STICKIT_SHOTS=note-menu,dock renders only the scenes named (both themes).
+    if let Ok(only) = std::env::var("STICKIT_SHOTS") {
+        let wanted = |step: usize| only.split(',').any(|n| n.trim() == SCENES[step % SCENES.len()].0);
+        while next < 2 * SCENES.len() && !wanted(next) {
+            next += 1;
+        }
+    }
     if next == 2 * SCENES.len() {
         if let Some(shots) = app.shots.take() {
             eprintln!("stickit: pictures saved in {}", shots.dir.display());

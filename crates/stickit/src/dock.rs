@@ -134,6 +134,8 @@ pub enum DockCmd {
         trash_notes: bool,
     },
     OpenSettings,
+    /// Write every note as Markdown into a dated folder.
+    ExportAll,
     Quit,
     /// Take a note out of the trash (database id).
     Restore(i64),
@@ -169,6 +171,7 @@ enum Hit {
     CancelDelete,
     AddList,
     Settings,
+    ExportAll,
     Quit,
     Input,
     OpenTrash,
@@ -198,7 +201,8 @@ enum RowKind {
         radio: bool,
         delete: Option<Hit>,
     },
-    Add(&'static str),
+    /// A menu action: its icon (see `icons`) and label.
+    Add(&'static str, &'static str),
     Input(&'static str),
     Empty(&'static str),
     NewNote,
@@ -613,7 +617,9 @@ impl Dock {
                 Some((InputKind::Profile, _)) => {
                     push(MENU_ROW_H + 4.0, Some(Hit::Input), RowKind::Input("Profile name"), &mut rows)
                 }
-                _ => push(MENU_ROW_H, Some(Hit::AddProfile), RowKind::Add("New profile"), &mut rows),
+                _ => {
+                    push(MENU_ROW_H, Some(Hit::AddProfile), RowKind::Add(crate::icons::PLUS, "New profile"), &mut rows)
+                }
             }
             let name = self.model.profile().map_or("PROFILE".to_string(), |p| p.name.to_uppercase());
             push(MENU_ROW_H + 2.0, None, RowKind::Caption(format!("LISTS IN {name}")), &mut rows);
@@ -640,7 +646,7 @@ impl Dock {
                 Some((InputKind::List, _)) => {
                     push(MENU_ROW_H + 4.0, Some(Hit::Input), RowKind::Input("List name"), &mut rows)
                 }
-                _ => push(MENU_ROW_H, Some(Hit::AddList), RowKind::Add("New list"), &mut rows),
+                _ => push(MENU_ROW_H, Some(Hit::AddList), RowKind::Add(crate::icons::PLUS, "New list"), &mut rows),
             }
             push(MENU_ROW_H + 2.0, None, RowKind::Caption("VIEW".into()), &mut rows);
             for (view, label) in
@@ -651,8 +657,9 @@ impl Dock {
             }
             let trashed = self.items.iter().filter(|it| it.trashed).count();
             push(MENU_ROW_H + 6.0, Some(Hit::OpenTrash), RowKind::TrashLink(trashed), &mut rows);
-            push(MENU_ROW_H, Some(Hit::Settings), RowKind::Add("Settings…"), &mut rows);
-            push(MENU_ROW_H, Some(Hit::Quit), RowKind::Add("Quit Stick-itt"), &mut rows);
+            push(MENU_ROW_H, Some(Hit::ExportAll), RowKind::Add(crate::icons::EXPORT, "Export all notes"), &mut rows);
+            push(MENU_ROW_H, Some(Hit::Settings), RowKind::Add(crate::icons::SETTINGS, "Settings…"), &mut rows);
+            push(MENU_ROW_H, Some(Hit::Quit), RowKind::Add(crate::icons::QUIT, "Quit Stick-itt"), &mut rows);
             return rows;
         }
 
@@ -1296,6 +1303,11 @@ impl Dock {
                 self.toggle_menu();
                 self.start(false);
                 DockCmd::OpenSettings
+            }
+            Hit::ExportAll => {
+                self.toggle_menu();
+                self.start(false);
+                DockCmd::ExportAll
             }
             Hit::Quit => DockCmd::Quit,
             Hit::AddProfile | Hit::AddList => {
@@ -1970,11 +1982,13 @@ impl Dock {
                         }
                     }
                 }
-                RowKind::Add(text) => {
+                RowKind::Add(icon, text) => {
                     if hovered {
                         shapes.push((Shape::Hover, r, 1.0));
                     }
-                    shapes.push((Shape::SmallPlus, (text_x, y + (row.h - 14.0 * s) / 2.0, 14.0 * s, 14.0 * s), 1.0));
+                    let i = crate::icons::label(fonts, icon, 15.0 * s);
+                    let iy = y + (row.h - line_h(&i)) / 2.0;
+                    labels.push((i, pal.secondary.text(255), (text_x, iy), clip));
                     let t = small_label(fonts, text, st.font_size * s, Weight::NORMAL);
                     let ty = y + (row.h - line_h(&t)) / 2.0;
                     labels.push((t, pal.secondary.text(255), (text_x + 24.0 * s, ty), clip));
@@ -1983,7 +1997,7 @@ impl Dock {
                     if hovered {
                         shapes.push((Shape::Hover, r, 1.0));
                     }
-                    let icon = small_label(fonts, "🗑", 11.0 * s, Weight::NORMAL);
+                    let icon = crate::icons::label(fonts, crate::icons::TRASH, 15.0 * s);
                     let iy = y + (row.h - line_h(&icon)) / 2.0;
                     labels.push((icon, pal.secondary.text(255), (text_x, iy), clip));
                     let t = small_label(fonts, "Trash", st.font_size * s, Weight::NORMAL);
@@ -2020,9 +2034,12 @@ impl Dock {
                     if hovered {
                         shapes.push((Shape::Hover, r, 1.0));
                     }
-                    let t = small_label(fonts, "‹  Trash", st.font_size * s, Weight::SEMIBOLD);
+                    let i = crate::icons::label(fonts, crate::icons::BACK, 15.0 * s);
+                    let iy = y + (row.h - line_h(&i)) / 2.0;
+                    labels.push((i, pal.text.text(255), (text_x - 2.0 * s, iy), clip));
+                    let t = small_label(fonts, "Trash", st.font_size * s, Weight::SEMIBOLD);
                     let ty = y + (row.h - line_h(&t)) / 2.0;
-                    labels.push((t, pal.text.text(255), (text_x, ty), clip));
+                    labels.push((t, pal.text.text(255), (text_x + 18.0 * s, ty), clip));
                 }
                 RowKind::Trashed(i) => {
                     let item = &self.items[*i];
@@ -2291,7 +2308,6 @@ fn tab_centre(anchor: f32, size: f32, height: f32) -> f32 {
 enum Shape {
     Hover,
     Plus,
-    SmallPlus,
     Disclosure(bool, Rgb),
     /// A hairline across the middle of the rect.
     Rule,
@@ -2320,11 +2336,10 @@ impl Shape {
                     gfx::fill_path(pm, &p, pal.text, a(pal.soft));
                 }
             }
-            Shape::Plus | Shape::SmallPlus => {
-                let r = if matches!(self, Shape::Plus) { (w.min(h) * 0.22).min(6.0 * s) } else { 4.5 * s };
-                let c = if matches!(self, Shape::Plus) { pal.text } else { pal.secondary };
-                stroke(pm, &[(cx - r, cy), (cx + r, cy)], 1.6 * s, c, a(220));
-                stroke(pm, &[(cx, cy - r), (cx, cy + r)], 1.6 * s, c, a(220));
+            Shape::Plus => {
+                let r = (w.min(h) * 0.22).min(6.0 * s);
+                stroke(pm, &[(cx - r, cy), (cx + r, cy)], 1.6 * s, pal.text, a(220));
+                stroke(pm, &[(cx, cy - r), (cx, cy + r)], 1.6 * s, pal.text, a(220));
             }
             Shape::Disclosure(collapsed, ink) => {
                 let pts = if collapsed {

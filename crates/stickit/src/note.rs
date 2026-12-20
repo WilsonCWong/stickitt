@@ -161,6 +161,16 @@ pub enum Cmd {
     PassClick(i32, i32),
     /// A tab was closed with its ×; offer Undo.
     TabClosed(ClosedTab),
+    /// Show the note's earlier versions (the app loads them into `show_history`).
+    History,
+    /// Go back to this earlier text.
+    Restore(String),
+    /// Delete this kept version (an id from the store).
+    DeleteVersion(i64),
+    /// Save the note as a Markdown file and show it.
+    Export,
+    /// Follow a `[[note link]]` to the note with this title (or start one).
+    OpenNote(String),
 }
 
 pub struct Shared {
@@ -172,6 +182,8 @@ pub struct Shared {
     pub lists: Vec<List>,
     /// Window icon (taskbar, Alt-Tab).
     pub icon: Option<winit::window::Icon>,
+    /// Every note's id and title, for `[[note link]]` completion.
+    pub titles: Vec<(i64, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -179,6 +191,7 @@ enum Icon {
     Close,
     Mode(Mode),
     Swatch(Rgb),
+    Bell,
     Clock,
     SmallX,
     Smiley,
@@ -220,6 +233,8 @@ enum Deco {
     Badge(u8),
     /// A callout (`> 💡 text`): a soft box behind the line.
     Callout,
+    /// A `[[note link]]` title: an accent chip, so it reads apart from web links.
+    NoteLink,
 }
 
 impl Deco {
@@ -431,8 +446,15 @@ enum Popover {
     TableRow(u16),
     TableCol(u16),
     Icons,
-    /// The note menu: move to list, compact view, delete.
+    /// The note menu: move to list, compact view, history, export, delete.
     More,
+    /// The note's earlier versions (`history`).
+    History,
+    /// `[[note link]]` completion; `at` is the offset of the brackets.
+    Link {
+        at: usize,
+        sel: usize,
+    },
     /// Day, time and repeat for a reminder.
     Remind,
     /// Normal / always on top / on desktop.
@@ -477,6 +499,8 @@ enum PopHit {
     RemindTime(usize),
     /// The fine-tune row: move the pending time by this many minutes.
     RemindStep(i64),
+    /// The calendar's previous or next month.
+    RemindMonth(i32),
     /// The fine-tune row's time: set the reminder for it.
     RemindSet,
     RemindRepeat(usize),
@@ -499,9 +523,33 @@ enum PopHit {
     SetTitle,
     /// Drop the custom title and go back to the first line.
     UseFirstLine,
+    /// The note menu's History… and Export as Markdown.
+    History,
+    Export,
+    /// An earlier version (an index into `history`).
+    Version(usize),
+    /// The bin on an earlier version's row.
+    DeleteVersion(usize),
+    /// A link completion (an index into `link_items`).
+    NoteLink(usize),
 }
 
+/// A link under the pointer: its doc range, what Ctrl+click does with it, and since when it has
+/// been pointed at (the hint shows after `HINT_DELAY`).
+struct LinkHint {
+    range: std::ops::Range<usize>,
+    label: String,
+    since: Instant,
+    shown: bool,
+}
+
+/// How long the pointer rests on a link before its hint shows.
+const HINT_DELAY: Duration = Duration::from_millis(450);
+
 /// A popover laid out for drawing and hit-testing.
+/// A shape in a popover: rect, corner radius, colour, alpha, outline only.
+type Fill = ((f32, f32, f32, f32), f32, Rgb, u8, bool);
+
 struct PopDraw {
     rect: (f32, f32, f32, f32),
     cells: Vec<((f32, f32, f32, f32), PopHit)>,
@@ -513,6 +561,8 @@ struct PopDraw {
     bars: Vec<((f32, f32, f32, f32), bool)>,
     /// Colour swatches: centre, radius, colour, current.
     dots: Vec<((f32, f32), f32, Rgb, bool)>,
+    /// Shapes in a colour: rect, corner radius, colour, alpha, outline only.
+    fills: Vec<Fill>,
     /// The custom-hue strip and the current custom hue, if any.
     hue: Option<(gfx::Rect, Option<f32>)>,
     labels: Vec<(Buffer, cosmic_text::Color, (f32, f32))>,
@@ -531,6 +581,7 @@ impl PopDraw {
         self.selected.iter_mut().for_each(mv);
         self.bars.iter_mut().for_each(|(r, _)| mv(r));
         self.dots.iter_mut().for_each(|(c, ..)| c.1 += dy);
+        self.fills.iter_mut().for_each(|(r, ..)| mv(r));
         if let Some((r, _)) = self.hue.as_mut() {
             mv(r);
         }
@@ -615,6 +666,9 @@ pub struct Note {
     line_heights: Vec<Option<f32>>,
     /// Lines that may be holding shaping data.
     hot: Vec<bool>,
+    /// Per paragraph: how far its wrapped lines are indented (list items and quotes wrap under
+    /// their text, not under their marker); 0 for the rest.
+    hang: Vec<f32>,
     /// (width, font px, line px) the heights were measured at.
     measured_for: (f32, f32, f32),
     layout_dirty: bool,
@@ -662,6 +716,8 @@ pub struct Note {
     last_input: Instant,
     mods: ModifiersState,
     pointer: (f64, f64),
+    /// The link under the pointer, for the "Ctrl+click to open" hint shown after a moment.
+    link_hint: Option<LinkHint>,
     drag_select: bool,
     last_click: Option<(Instant, (f64, f64), u8)>,
     hits: Vec<((f32, f32, f32, f32), Action)>,
@@ -730,11 +786,19 @@ pub struct Note {
     /// Reminder menu state: typed text, chosen day (days from today) and repeat.
     remind_query: String,
     remind_day: i64,
+    /// The month the reminder calendar shows, in months from this one.
+    remind_month: i32,
+    /// The "in 20m" chip picked last, while the day and time still come from it.
+    remind_soon: Option<i64>,
     remind_repeat: Repeat,
     /// The reminder menu's fine-tune time (for the chosen day).
     remind_time: chrono::NaiveTime,
     /// Transparent room added below the card so a popover taller than the note fits (px).
     extra_h: u32,
+    /// Earlier versions (when, text), newest first, while the history menu needs them.
+    history: Vec<(i64, i64, String)>,
+    /// `[[` completion candidates: (note id, title).
+    link_items: Vec<(i64, String)>,
     /// The note springing in (0 → 1) when it appears, and out when hidden.
     appear: Motion,
     resizing: Option<ResizeStart>,
@@ -797,6 +861,7 @@ impl Note {
         }
 
         let window = Rc::new(el.create_window(attrs)?);
+        crate::capture::hide(&window, shared.config.general.hide_from_capture);
         window.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
         crate::desktops::show_on_all(&window, !shared.config.per_desktop_notes());
@@ -833,6 +898,7 @@ impl Note {
             buffer: Buffer::new_empty(Metrics::new(14.5, 22.0)),
             line_heights: Vec::new(),
             hot: Vec::new(),
+            hang: Vec::new(),
             measured_for: (0.0, 0.0, 0.0),
             layout_dirty: true,
             layout_width: 0.0,
@@ -862,6 +928,7 @@ impl Note {
             last_input: now,
             mods: ModifiersState::empty(),
             pointer: (0.0, 0.0),
+            link_hint: None,
             drag_select: false,
             last_click: None,
             hits: Vec::new(),
@@ -904,9 +971,13 @@ impl Note {
             confirm_delete: false,
             remind_query: String::new(),
             remind_day: 0,
+            remind_month: 0,
+            remind_soon: None,
             remind_repeat: Repeat::Once,
             remind_time: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default(),
             extra_h: 0,
+            history: Vec::new(),
+            link_items: Vec::new(),
             resizing: None,
             appear: Motion::new(0.0, Feel::Snappy),
             pop_in: Motion::new(1.0, Feel::Snappy),
@@ -920,6 +991,16 @@ impl Note {
             note.reapply_click_area();
         }
         Ok(note)
+    }
+
+    /// The active tab's Markdown source.
+    pub fn text(&self) -> &str {
+        &self.doc.text
+    }
+
+    /// The active tab's title: its custom title, or its first line.
+    pub fn title(&self) -> String {
+        self.doc.title()
     }
 
     pub fn record(&self) -> NoteRecord {
@@ -1512,9 +1593,10 @@ impl Note {
         let mut top = 0.0;
         for i in 0..self.buffer.lines.len() {
             if self.line_heights[i].is_none() {
-                let h = self
-                    .buffer
-                    .line_layout(fonts, i)
+                self.buffer.line_layout(fonts, i);
+                self.hang_line(fonts, i);
+                let h = self.buffer.lines[i]
+                    .layout_opt()
                     .map_or(line, |layout| layout.iter().map(|l| l.line_height_opt.unwrap_or(line)).sum());
                 self.line_heights[i] = Some(h);
                 self.hot[i] = true;
@@ -1525,6 +1607,70 @@ impl Note {
             top += self.line_heights[i].unwrap_or(line);
         }
         self.content_h = top;
+    }
+
+    /// Gives a wrapped list item or quote its hanging indent: lays it out narrower by the
+    /// width of its marker, so its wrapped lines (drawn that much further right) line up under
+    /// its text. cosmic-text has no indents, so the narrower layout replaces the cached one.
+    fn hang_line(&mut self, fonts: &mut FontSystem, i: usize) {
+        if self.hang.len() != self.buffer.lines.len() {
+            self.hang.resize(self.buffer.lines.len(), 0.0);
+        }
+        let Some(width) = self.buffer.size().0 else { return };
+        let line = &self.buffer.lines[i];
+        let text = line.text();
+        let info = markdown::line_info(text);
+        let content = if info.is_list() {
+            info.content_start(text)
+        } else if text[info.indent..].starts_with("> ") {
+            info.indent + 2
+        } else {
+            self.hang[i] = 0.0;
+            return;
+        };
+        let Some(layout) = line.layout_opt() else { return };
+        // Where the text starts on the first line: the indent for the lines after it.
+        let Some(hx) = layout.first().and_then(|l| l.glyphs.iter().find(|g| g.start >= content)).map(|g| g.x) else {
+            self.hang[i] = 0.0;
+            return;
+        };
+        if hx <= 0.5 || hx > width / 2.0 {
+            self.hang[i] = 0.0;
+            return;
+        }
+        // A layout as narrow as the text column already fits; one wider is full width.
+        if layout.iter().any(|l| l.w > width - hx + 0.5) {
+            let b = &self.buffer;
+            let (size, wrap, ellipsize, mono, tab, hinting) =
+                (b.metrics().font_size, b.wrap(), b.ellipsize(), b.monospace_width(), b.tab_width(), b.hinting());
+            let line = &mut self.buffer.lines[i];
+            line.reset_layout();
+            line.layout(fonts, size, Some(width - hx), wrap, ellipsize, mono, tab, hinting);
+        }
+        let wrapped = self.buffer.lines[i].layout_opt().is_some_and(|l| l.len() > 1);
+        self.hang[i] = if wrapped { hx } else { 0.0 };
+    }
+
+    /// `hang_line` for every paragraph laid out now, keeping measured heights in step.
+    fn hang_laid_out(&mut self, fonts: &mut FontSystem) {
+        let lh = self.measured_for.2;
+        let mut changed = false;
+        for i in 0..self.buffer.lines.len() {
+            if self.buffer.lines[i].layout_opt().is_none() {
+                continue;
+            }
+            self.hang_line(fonts, i);
+            let h: f32 = self.buffer.lines[i]
+                .layout_opt()
+                .map_or(lh, |layout| layout.iter().map(|l| l.line_height_opt.unwrap_or(lh)).sum());
+            if self.line_heights.get(i).copied().flatten().is_some_and(|old| (old - h).abs() > 0.1) {
+                self.line_heights[i] = Some(h);
+                changed = true;
+            }
+        }
+        if changed {
+            self.content_h = self.line_heights.iter().map(|h| h.unwrap_or(lh)).sum();
+        }
     }
 
     /// Drops a line's shaping and layout (rebuilt from its own text and attributes, since
@@ -1565,6 +1711,7 @@ impl Note {
         let top = self.line_top(first);
         self.buffer.set_scroll(Scroll::new(first, self.scroll - top, 0.0));
         self.buffer.shape_until_scroll(fonts, false);
+        self.hang_laid_out(fonts);
         let sc = self.buffer.scroll();
         self.scroll = self.line_top(sc.line) + sc.vertical;
 
@@ -1586,7 +1733,10 @@ impl Note {
 
     /// Highlight rectangles between two cursors, in content coordinates (visible lines only).
     fn span_rects(&self, a: Cursor, b: Cursor) -> Vec<(f32, f32, f32, f32)> {
-        gfx::span_rects(&self.buffer, a, b).into_iter().map(|(x, y, w, h)| (x, y + self.scroll, w, h)).collect()
+        gfx::span_rects(&self.buffer, a, b, &self.hang)
+            .into_iter()
+            .map(|(x, y, w, h)| (x, y + self.scroll, w, h))
+            .collect()
     }
 
     fn caret_line(&self) -> Option<usize> {
@@ -1596,7 +1746,7 @@ impl Note {
     /// Live preview: on every line but the caret's, markdown syntax is collapsed or replaced
     /// by graphics (checkboxes, bullets, quote bars, rules). Code gets backgrounds everywhere.
     fn decorate(&mut self, text: &str, flags: &mut [Flags], caret_line: Option<usize>) {
-        use markdown::{mark, CODE, COLLAPSED, HIDDEN, MARKER};
+        use markdown::{mark, CODE, COLLAPSED, HIDDEN, MARKER, NOTE_LINK};
         self.decos.clear();
         self.tables.clear();
         // Tables: a header row, a `|---|` separator, then rows. They stay a grid while edited.
@@ -1665,16 +1815,18 @@ impl Note {
                         }
                     }
                 }
-                let mut j = ls;
-                while j < le {
-                    if flags[j] & CODE != 0 {
-                        let start = j;
-                        while j < le && flags[j] & CODE != 0 {
+                for (bit, deco) in [(CODE, Deco::CodePill), (NOTE_LINK, Deco::NoteLink)] {
+                    let mut j = ls;
+                    while j < le {
+                        if flags[j] & bit != 0 {
+                            let start = j;
+                            while j < le && flags[j] & bit != 0 {
+                                j += 1;
+                            }
+                            self.decos.push((start..j, deco));
+                        } else {
                             j += 1;
                         }
-                        self.decos.push((start..j, Deco::CodePill));
-                    } else {
-                        j += 1;
                     }
                 }
             }
@@ -2018,6 +2170,7 @@ impl Note {
             }
             let inside = run.glyphs.is_empty() || run.glyphs.iter().any(|g| g.start <= c.index && c.index < g.end);
             if let Some(x) = run.cursor_position(&c) {
+                let x = x + gfx::hang_of(&self.hang, &run);
                 if inside {
                     return Some((x, run.line_top + self.scroll, run.line_height));
                 }
@@ -2123,7 +2276,13 @@ impl Note {
         let (_, _, _, vh) = self.content_rect();
         let local = by.max(0.0) - self.scroll;
         if (0.0..vh).contains(&local) {
-            if let Some(c) = self.buffer.hit(bx, local) {
+            // On a paragraph's wrapped line, undo its hanging indent first.
+            let dx = self
+                .buffer
+                .layout_runs()
+                .find(|r| r.line_top <= local && local < r.line_top + r.line_height)
+                .map_or(0.0, |r| gfx::hang_of(&self.hang, &r));
+            if let Some(c) = self.buffer.hit(bx - dx, local) {
                 return self.to_doc(self.line_starts.get(c.line).copied().unwrap_or(0) + c.index);
             }
         }
@@ -2204,6 +2363,7 @@ impl Note {
         }
         self.validate_slash();
         self.validate_emoji();
+        self.validate_link(shared);
         self.sync_format_bar();
         self.sync_layout(&mut shared.fonts);
         self.caret_on = true;
@@ -2316,6 +2476,10 @@ impl Note {
         match action {
             Action::Icon => {
                 self.popover = (self.popover != Some(Popover::Icons)).then_some(Popover::Icons);
+                if self.popover.is_some() {
+                    // Typing searches right away, without clicking into the field first.
+                    self.window.focus_window();
+                }
                 self.pop_hover = None;
                 self.icon_query.clear();
                 self.icon_row = 0;
@@ -2333,11 +2497,18 @@ impl Note {
                 if self.popover == Some(Popover::Remind) {
                     self.popover = None;
                 } else {
+                    // Typing a time works right away.
+                    self.window.focus_window();
                     // Start from the current reminder's day and repeat.
                     let now = Local::now();
                     self.remind_query.clear();
-                    self.remind_day =
-                        self.reminder.as_ref().map_or(0, |r| reminder::day_offset(r.due, now).clamp(0, 6));
+                    self.remind_day = self
+                        .reminder
+                        .as_ref()
+                        .map_or(0, |r| reminder::day_offset(r.due, now).clamp(0, MAX_REMIND_DAYS));
+                    self.remind_month =
+                        month_offset(now.date_naive(), now.date_naive() + chrono::Duration::days(self.remind_day));
+                    self.remind_soon = None;
                     self.remind_repeat = match self.reminder.as_ref().map(|r| r.repeat) {
                         Some(Repeat::Every(_)) | None => Repeat::Once,
                         Some(r) => r,
@@ -2407,6 +2578,15 @@ impl Note {
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut wake = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t)));
+
+        if let Some(h) = self.link_hint.as_mut().filter(|h| !h.shown) {
+            if now >= h.since + HINT_DELAY {
+                h.shown = true;
+                self.needs_paint = true;
+            } else {
+                wake(h.since + HINT_DELAY);
+            }
+        }
 
         self.chrome.to(if self.hovered || self.ringing { 1.0 } else { 0.0 });
         if !self.closing && !self.hiding {
@@ -2564,7 +2744,13 @@ impl Note {
                     self.collapse();
                 }
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = m.state();
+                if self.link_hint.is_some() {
+                    let icon = if self.open_key_held() { CursorIcon::Pointer } else { CursorIcon::Text };
+                    self.window.set_cursor(icon);
+                }
+            }
             // Synthetic presses replay keys held while focus arrives (e.g. the N of Ctrl+N
             // that just created this note); they must not type.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => return self.on_key(event, shared),
@@ -2575,6 +2761,7 @@ impl Note {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.hovered = false;
+                self.hide_link_hint();
                 let a = self.hover.take();
                 let b = self.tab_hover.take();
                 if a.is_some() || b.is_some() {
@@ -2646,6 +2833,7 @@ impl Note {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                self.hide_link_hint();
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0 * self.st.line() * self.scale(),
                     MouseScrollDelta::PixelDelta(p) => p.y as f32,
@@ -2685,6 +2873,10 @@ impl Note {
     fn on_key(&mut self, ev: &KeyEvent, shared: &mut Shared) -> Option<Cmd> {
         if ev.state != ElementState::Pressed {
             return None;
+        }
+        if !matches!(ev.logical_key, Key::Named(NamedKey::Control | NamedKey::Super | NamedKey::Shift | NamedKey::Alt))
+        {
+            self.hide_link_hint();
         }
         if !matches!(ev.logical_key, Key::Named(NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::Super))
         {
@@ -3134,6 +3326,141 @@ impl Note {
         }
     }
 
+    /// A `[[title` being typed before the caret, on its line: (offset of the brackets, query).
+    fn link_query(&self) -> Option<(usize, &str)> {
+        let t = &self.doc.text;
+        let c = self.doc.cursor;
+        let ls = t[..c].rfind('\n').map_or(0, |i| i + 1);
+        let at = t[ls..c].rfind("[[")? + ls;
+        let query = &t[at + 2..c];
+        (!query.contains(']') && query.chars().count() <= 60).then_some((at, query))
+    }
+
+    /// Shows `[[` completion with matching note titles (never over another popover).
+    fn validate_link(&mut self, shared: &Shared) {
+        if !matches!(self.popover, None | Some(Popover::Link { .. })) {
+            return;
+        }
+        let sel = match self.popover {
+            Some(Popover::Link { sel, .. }) => sel,
+            _ => 0,
+        };
+        let Some((at, query)) = self.link_query().map(|(at, q)| (at, q.to_lowercase())) else {
+            if matches!(self.popover, Some(Popover::Link { .. })) {
+                self.popover = None;
+            }
+            self.link_items.clear();
+            return;
+        };
+        let mut items: Vec<(i64, String)> = shared
+            .titles
+            .iter()
+            .filter(|(id, title)| *id != self.id && title.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        items.sort_by_key(|(_, title)| (!title.to_lowercase().starts_with(&query), title.len()));
+        let mut seen = std::collections::HashSet::new();
+        items.retain(|(_, title)| seen.insert(title.to_lowercase()));
+        items.truncate(7);
+        self.popover = (!items.is_empty()).then(|| Popover::Link { at, sel: sel.min(items.len() - 1) });
+        self.link_items = items;
+    }
+
+    /// Completes the typed `[[query` to `[[Title]]`.
+    fn apply_link(&mut self, i: usize, shared: &mut Shared) {
+        let Some(Popover::Link { at, .. }) = self.popover.take() else { return };
+        let Some((_, title)) = self.link_items.get(i).cloned() else { return };
+        let c = self.doc.cursor;
+        // Brackets already typed after the caret are part of the link.
+        let end = if self.doc.text[c..].starts_with("]]") { c + 2 } else { c };
+        self.doc.replace(at..end, &format!("[[{title}]]"), EditKind::Other);
+        self.link_items.clear();
+        self.changed(shared, true);
+    }
+
+    /// Opens the history menu with these versions (id, when, text), newest first.
+    pub fn show_history(&mut self, versions: Vec<(i64, i64, String)>) {
+        self.history = versions;
+        self.popover = Some(Popover::History);
+        self.pop_hover = None;
+        self.needs_paint = true;
+    }
+
+    /// Changes the text to `new` as one edit (Ctrl+Z undoes it), touching only the part that
+    /// differs, so the caret and selection stay put when the change is elsewhere (an agent
+    /// editing while you type).
+    pub fn apply_text(&mut self, new: &str, shared: &mut Shared) {
+        let old = &self.doc.text;
+        if old == new {
+            return;
+        }
+        let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+        while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+            start -= 1;
+        }
+        let room = (old.len() - start).min(new.len() - start);
+        let mut tail = old.bytes().rev().zip(new.bytes().rev()).take(room).take_while(|(a, b)| a == b).count();
+        while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
+            tail -= 1;
+        }
+        let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+        let insert = new[start..new_end].to_string();
+        let (cursor, anchor) = (self.doc.cursor, self.doc.anchor);
+        self.doc.replace(start..old_end, &insert, EditKind::Other);
+        let map = |p: usize| {
+            if p >= old_end {
+                p - old_end + new_end
+            } else if p > start {
+                new_end
+            } else {
+                p
+            }
+        };
+        self.doc.cursor = map(cursor).min(self.doc.text.len());
+        self.doc.anchor = anchor.map(|a| map(a).min(self.doc.text.len()));
+        self.refresh(shared, true);
+    }
+
+    /// The Ctrl+click hint, once due: its pill (window px), label and the label's origin. It sits
+    /// under the link, or over it near the bottom of the note, and never outside the card.
+    fn hint_layout(&self, fonts: &mut FontSystem) -> Option<(gfx::Rect, Buffer, (i32, i32))> {
+        let h = self.link_hint.as_ref().filter(|h| h.shown)?;
+        let s = self.scale();
+        let (cx, cy, _, _) = self.content_rect();
+        let (kx, ky, kw, kh) = self.card();
+        let rects = self
+            .span_rects(self.cursor_at(self.to_display(h.range.start)), self.cursor_at(self.to_display(h.range.end)));
+        let &(rx, ry, _, rh) = rects.first()?;
+        let label = small_label(fonts, &h.label, 11.5 * s, Weight::MEDIUM);
+        let (pad_x, pad_y) = (9.0 * s, 4.0 * s);
+        let line_h = label.layout_runs().next().map_or(0.0, |r| r.line_height);
+        let (w, hh) = (label_width(&label) + 2.0 * pad_x, line_h + 2.0 * pad_y);
+        let (link_top, link_bottom) = (cy + ry - self.scroll, cy + ry + rh - self.scroll);
+        let (left, right) = (kx + 6.0 * s, kx + kw - 6.0 * s);
+        let clamp_x = |x: f32| x.clamp(left, (right - w).max(left));
+        // Below the link; else beside its end, on its line; else above it (over other text).
+        let &(ex, ey, ew, eh) = rects.last()?;
+        let beside = cx + ex + ew + 6.0 * s;
+        let (x, y) = if link_bottom + 4.0 * s + hh <= ky + kh - 6.0 * s {
+            (clamp_x(cx + rx), link_bottom + 4.0 * s)
+        } else if beside + w <= right {
+            (beside, cy + ey - self.scroll + (eh - hh) / 2.0)
+        } else {
+            (clamp_x(cx + rx), link_top - 4.0 * s - hh)
+        };
+        let at = ((x + pad_x).round() as i32, (y + pad_y).round() as i32);
+        Some(((x, y, w, hh), label, at))
+    }
+
+    /// Replaces the text with an earlier version, as one edit (so Ctrl+Z undoes it).
+    pub fn restore(&mut self, body: &str, shared: &mut Shared) {
+        let len = self.doc.text.len();
+        self.doc.replace(0..len, body, EditKind::Other);
+        self.popover = None;
+        self.history.clear();
+        self.changed(shared, true);
+    }
+
     /// Shows `:shortcode` completion while one is being typed (never over another popover).
     fn validate_emoji(&mut self) {
         if !matches!(self.popover, None | Some(Popover::Emoji { .. })) {
@@ -3217,7 +3544,12 @@ impl Note {
                 Key::Named(NamedKey::Backspace) => {
                     self.remind_query.pop();
                 }
-                Key::Named(NamedKey::Enter) => self.apply_typed_reminder(shared),
+                Key::Named(NamedKey::Enter) => {
+                    if self.remind_query.trim().is_empty() {
+                        return Some(self.pop_click(PopHit::RemindSet, shared));
+                    }
+                    self.apply_typed_reminder(shared);
+                }
                 _ => {
                     let text = ev.text.as_deref().filter(|t| t.chars().all(|c| !c.is_control()))?;
                     self.remind_query.push_str(text);
@@ -3262,6 +3594,12 @@ impl Note {
                     self.apply_emoji(emoji, shared);
                 }
             }
+            (Popover::Link { at, sel }, NamedKey::ArrowUp | NamedKey::ArrowDown) => {
+                let n = self.link_items.len().max(1);
+                let sel = if *named == NamedKey::ArrowUp { (sel + n - 1) % n } else { (sel + 1) % n };
+                self.popover = Some(Popover::Link { at, sel });
+            }
+            (Popover::Link { sel, .. }, NamedKey::Enter | NamedKey::Tab) => self.apply_link(sel, shared),
             (Popover::Slash { at, sel }, NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let n = self.slash_matches().len().max(1);
                 let sel = if *named == NamedKey::ArrowUp { (sel + n - 1) % n } else { (sel + 1) % n };
@@ -3307,6 +3645,8 @@ impl Note {
                 self.doc.cursor = c + 4;
             }
             SlashKind::Reminder => self.doc.insert("@"),
+            // `[[` opens the note list (see `validate_link`).
+            SlashKind::Link => self.doc.insert("[["),
             SlashKind::Icon => self.popover = Some(Popover::Icons),
         }
         self.changed(shared, true);
@@ -3322,6 +3662,21 @@ impl Note {
                 self.apply_emoji(emoji, shared);
                 return None;
             }
+            PopHit::NoteLink(i) => {
+                self.apply_link(i, shared);
+                return None;
+            }
+            PopHit::History => return Some(Cmd::History),
+            PopHit::Export => {
+                self.popover = None;
+                self.needs_paint = true;
+                return Some(Cmd::Export);
+            }
+            PopHit::Version(i) => {
+                let body = self.history.get(i)?.2.clone();
+                return Some(Cmd::Restore(body));
+            }
+            PopHit::DeleteVersion(i) => return Some(Cmd::DeleteVersion(self.history.get(i)?.0)),
             PopHit::Tab(i) => {
                 // Switching tab keeps the picker open.
                 self.icon_tab = i;
@@ -3378,26 +3733,49 @@ impl Note {
                 self.set_compact(!self.compact);
                 return None;
             }
-            PopHit::RemindIn(secs) => self.set_reminder(Reminder::once(Local::now().timestamp() + secs)),
+            PopHit::RemindIn(secs) => {
+                // Picks that moment (its day and time); Set confirms it.
+                let now = Local::now();
+                let at = reminder::local(now.timestamp() + secs);
+                self.remind_day = reminder::day_offset(at.timestamp(), now);
+                self.remind_time = at.time();
+                self.remind_month = month_offset(now.date_naive(), at.date_naive());
+                self.remind_soon = Some(secs);
+                self.needs_paint = true;
+                return None;
+            }
             PopHit::RemindDay(day) => {
                 self.remind_day = day;
+                self.remind_soon = None;
+                let today = Local::now().date_naive();
+                self.remind_month = month_offset(today, today + chrono::Duration::days(day));
+                self.needs_paint = true;
+                return None;
+            }
+            PopHit::RemindMonth(delta) => {
+                self.remind_month = (self.remind_month + delta).clamp(0, MAX_REMIND_DAYS as i32 / 30);
                 self.needs_paint = true;
                 return None;
             }
             PopHit::RemindStep(minutes) => {
                 self.remind_time = reminder::nudge(self.remind_time, minutes);
+                self.remind_soon = None;
                 self.needs_paint = true;
                 return None;
             }
             PopHit::RemindSet => {
+                if !self.remind_query.trim().is_empty() {
+                    self.apply_typed_reminder(shared);
+                    return None;
+                }
                 let due = reminder::at_day(Local::now(), self.remind_day, self.remind_time)?;
                 self.set_reminder(Reminder::once(due).repeating(self.remind_repeat));
             }
             PopHit::RemindTime(i) => {
-                let time = *shared.config.reminders.times.get(i)?;
-                self.remind_time = time;
-                let due = reminder::at_day(Local::now(), self.remind_day, time)?;
-                self.set_reminder(Reminder::once(due).repeating(self.remind_repeat));
+                self.remind_time = *shared.config.reminders.times.get(i)?;
+                self.remind_soon = None;
+                self.needs_paint = true;
+                return None;
             }
             PopHit::RemindRepeat(i) => {
                 // Applies to the reminder already set, and to the next time picked.
@@ -3467,6 +3845,7 @@ impl Note {
             selected: Vec::new(),
             bars: Vec::new(),
             dots: Vec::new(),
+            fills: Vec::new(),
             hue: None,
             labels: Vec::new(),
         };
@@ -3493,16 +3872,18 @@ impl Note {
                 let remove_w = remove.as_ref().map_or(0.0, |b| label_width(b) + 16.0 * s);
                 let field = (x + pad, y + pad, w - 2.0 * pad - remove_w, search_h - 4.0 * s);
                 d.tiles.push(field);
-                let (text, color) = if self.icon_query.is_empty() {
+                let typed = !self.icon_query.is_empty();
+                let (text, color) = if typed {
+                    (self.icon_query.clone(), pal.text.text(255))
+                } else {
                     (
                         format!("Search {}…", ICON_TABS[self.icon_tab.min(ICON_TABS.len() - 1)].1),
                         pal.secondary.text(220),
                     )
-                } else {
-                    (format!("{}|", self.icon_query), pal.text.text(255))
                 };
                 let q = small_label(fonts, &text, 12.5 * s, Weight::NORMAL);
-                let at = (field.0 + 10.0 * s, field.1 + (field.3 - label_h(&q)) / 2.0);
+                let at = (field.0 + 12.0 * s, field.1 + (field.3 - label_h(&q)) / 2.0);
+                field_caret(&mut d, field, at.0, if typed { label_width(&q) } else { 0.0 }, s);
                 d.labels.push((q, color, at));
                 if let Some(b) = remove {
                     let rx = x + w - pad - remove_w + 8.0 * s;
@@ -3624,7 +4005,11 @@ impl Note {
                     } else {
                         14.0 * s
                     };
-                    let b = format_label(fonts, text, size, weight, (italic, strike, mono));
+                    let b = if k == 4 {
+                        crate::icons::label(fonts, crate::icons::LINK, 15.0 * s)
+                    } else {
+                        format_label(fonts, text, size, weight, (italic, strike, mono))
+                    };
                     let at = (r.0 + (btn - label_width(&b)) / 2.0, r.1 + (btn - label_h(&b)) / 2.0);
                     let color = if active[k] { pal.accent } else { pal.text };
                     d.labels.push((b, color.text(255), at));
@@ -3644,7 +4029,7 @@ impl Note {
                 }
                 let dot = background.or(ink).map_or(pal.secondary, |i| theme::tint(HIGHLIGHT_TINT[i], self.dark).0);
                 d.dots.push(((r.0 + 13.0 * s, r.1 + btn / 2.0), 6.5 * s, dot, false));
-                let caret = small_label(fonts, "▾", 11.0 * s, Weight::NORMAL);
+                let caret = crate::icons::label(fonts, crate::icons::CHEVRON_DOWN, 12.0 * s);
                 let at = (r.0 + 25.0 * s, r.1 + (btn - label_h(&caret)) / 2.0);
                 d.labels.push((caret, pal.secondary.text(255), at));
                 d.cells.push((r, PopHit::FmtColors));
@@ -3674,7 +4059,7 @@ impl Note {
                                 d.labels.push((b, color.text(255), at));
                                 d.cells.push((r, PopHit::FmtTextColor(hit)));
                             } else if k == 0 {
-                                let b = small_label(fonts, "⊘", 14.0 * s, Weight::NORMAL);
+                                let b = crate::icons::label(fonts, crate::icons::NONE, 15.0 * s);
                                 let at = (center.0 - label_width(&b) / 2.0, center.1 - label_h(&b) / 2.0);
                                 d.labels.push((b, pal.secondary.text(255), at));
                                 d.cells.push((r, PopHit::FmtColor(255)));
@@ -3813,202 +4198,265 @@ impl Note {
                         (r.0 + 28.0 * s, r.1 + 25.0 * s),
                     ));
                     if current {
-                        let t = small_label(fonts, "✓", 13.0 * s, Weight::SEMIBOLD);
-                        d.labels.push((t, pal.accent.text(255), (r.0 + 9.0 * s, r.1 + 6.0 * s)));
+                        let t = crate::icons::label(fonts, crate::icons::CHECK, 15.0 * s);
+                        d.labels.push((t, pal.accent.text(255), (r.0 + 7.0 * s, r.1 + 7.0 * s)));
                     }
                     d.cells.push((r, PopHit::Mode(*mode as u8)));
                 }
             }
             Popover::Remind => {
+                // Quick picks, a month calendar, the time, repeat, then Set. Every label is measured so
+                // none is cut: rows drop a chip or use a smaller size when the note is narrow.
+                use chrono::Datelike;
                 let now = Local::now();
-                let pad = 10.0 * s;
+                let today = now.date_naive();
+                let pad = 12.0 * s;
                 let w = (276.0 * s).min(kw - 16.0 * s);
                 let x = kx + kw - 8.0 * s - w;
                 let y = ky + (self.st.top_bar - 4.0) * s;
                 let inner = w - 2.0 * pad;
                 let mut cy = y + pad;
-                // A row of equal chips; `cells` is (label, hit, selected, enabled).
-                let chips = |fonts: &mut FontSystem,
-                             d: &mut PopDraw,
-                             cy: f32,
-                             h: f32,
-                             gap: f32,
-                             cells: Vec<(String, PopHit, bool, bool)>| {
-                    let n = cells.len().max(1) as f32;
-                    let cw = (inner - gap * (n - 1.0)) / n;
-                    for (i, (text, hit, selected, enabled)) in cells.into_iter().enumerate() {
-                        let r = (x + pad + i as f32 * (cw + gap), cy, cw, h);
-                        if selected {
-                            d.selected.push(r);
-                        } else {
-                            d.tiles.push(r);
+                // Text on the accent: white, or near-black on dark mode's light accents.
+                let on_accent = if pal.dark { Rgb(0x1E, 0x1E, 0x1E) } else { theme::WHITE };
+                let centre = |d: &mut PopDraw, b: Buffer, r: (f32, f32, f32, f32), color: cosmic_text::Color| {
+                    let at = (r.0 + (r.2 - label_width(&b)) / 2.0, r.1 + (r.3 - label_h(&b)) / 2.0);
+                    d.labels.push((b, color, at));
+                };
+                // Labels at the largest size (down to 9.5) at which each fits `room` wide.
+                let fitted = |fonts: &mut FontSystem, texts: &[String], room: f32, weight: Weight| -> f32 {
+                    let mut size = 12.0;
+                    while size > 9.5 {
+                        let widest = texts
+                            .iter()
+                            .map(|t| label_width(&small_label(fonts, t, size * s, weight)))
+                            .fold(0.0, f32::max);
+                        if widest <= room {
+                            break;
                         }
-                        let b = small_label(
-                            fonts,
-                            &text,
-                            11.5 * s,
-                            if selected { Weight::SEMIBOLD } else { Weight::NORMAL },
-                        );
-                        let color = match (enabled, selected) {
-                            (false, _) => pal.secondary.text(110),
-                            (true, true) => pal.accent.text(255),
-                            (true, false) => pal.text.text(255),
-                        };
-                        let at = (r.0 + (cw - label_width(&b)) / 2.0, r.1 + (h - label_h(&b)) / 2.0);
-                        d.labels.push((b, color, at));
-                        if enabled {
-                            d.cells.push((r, hit));
-                        }
+                        size -= 0.5;
                     }
+                    size
                 };
-                let caption = |fonts: &mut FontSystem, d: &mut PopDraw, cy: f32, text: &str| {
-                    let b = small_label(fonts, text, 10.0 * s, Weight::SEMIBOLD);
-                    d.labels.push((b, pal.secondary.text(220), (x + pad + 2.0 * s, cy)));
-                };
-
-                let title = small_label(fonts, "Remind me", 12.5 * s, Weight::SEMIBOLD);
-                d.labels.push((title, pal.text.text(255), (x + pad + 2.0 * s, cy)));
-                if let Some(r) = &self.reminder {
-                    let cur = small_label(fonts, &r.label(now), 11.5 * s, Weight::MEDIUM);
-                    let at = (x + w - pad - label_width(&cur), cy + 1.0 * s);
-                    d.labels.push((cur, pal.accent.text(255), at));
-                }
-                cy += 24.0 * s;
 
                 // Type anything the inline @ syntax understands; Enter sets it.
                 let field = (x + pad, cy, inner, 30.0 * s);
                 d.tiles.push(field);
-                let (text, color) = if self.remind_query.is_empty() {
-                    ("Type: 3pm, fri 9am, in 45m, daily 8am".to_string(), pal.secondary.text(200))
+                let typed = !self.remind_query.is_empty();
+                let (text, color) = if typed {
+                    (self.remind_query.clone(), pal.text.text(255))
                 } else {
-                    (format!("{}|", self.remind_query), pal.text.text(255))
+                    ("Type: fri 3pm, in 45m, daily 8am".to_string(), pal.secondary.text(200))
                 };
-                let q = small_label(fonts, &text, 12.5 * s, Weight::NORMAL);
-                let at = (field.0 + 10.0 * s, field.1 + (field.3 - label_h(&q)) / 2.0);
+                let q = ellipsized(fonts, &text, 12.5 * s, Weight::NORMAL, field.2 - 24.0 * s);
+                let at = (field.0 + 12.0 * s, field.1 + (field.3 - label_h(&q)) / 2.0);
+                field_caret(&mut d, field, at.0, if typed { label_width(&q) } else { 0.0 }, s);
                 d.labels.push((q, color, at));
-                cy += 34.0 * s;
-                let (hint, color) = match (self.remind_query.trim(), reminder::parse(self.remind_query.trim(), now)) {
-                    ("", _) => ("…or pick below".to_string(), pal.secondary.text(170)),
-                    (_, Some((r, _))) => {
-                        let r = if r.repeat == Repeat::Once { r.repeating(self.remind_repeat) } else { r };
-                        (format!("→ {}   ⏎", r.describe(now)), pal.accent.text(255))
-                    }
-                    _ => ("Not a time yet".to_string(), pal.secondary.text(170)),
-                };
-                let b = small_label(fonts, &hint, 11.5 * s, Weight::MEDIUM);
-                d.labels.push((b, color, (x + pad + 2.0 * s, cy)));
-                cy += 24.0 * s;
+                cy += field.3 + 8.0 * s;
 
-                caption(fonts, &mut d, cy, "SOON");
-                cy += 16.0 * s;
-                let soon = rs
+                // Quick picks: the configured "in …" times, then Tomorrow. They pick; Set confirms.
+                let mut picks: Vec<(String, PopHit, bool)> = rs
                     .soon
                     .iter()
                     .map(|&secs| {
-                        (format!("In {}", reminder::duration_label(secs)), PopHit::RemindIn(secs), false, true)
+                        (
+                            format!("In {}", reminder::duration_label(secs)),
+                            PopHit::RemindIn(secs),
+                            self.remind_soon == Some(secs),
+                        )
                     })
                     .collect();
-                chips(fonts, &mut d, cy, 28.0 * s, 6.0 * s, soon);
-                cy += 38.0 * s;
-
-                // A week strip: weekday over date; today's date in the accent colour.
-                caption(fonts, &mut d, cy, "DAY");
-                cy += 16.0 * s;
-                let (gap, dh) = (4.0 * s, 40.0 * s);
-                let dw = (inner - 6.0 * gap) / 7.0;
-                for k in 0..7i64 {
-                    let date = now.date_naive() + chrono::Duration::days(k);
-                    let r = (x + pad + k as f32 * (dw + gap), cy, dw, dh);
-                    let selected = k == self.remind_day;
-                    if selected {
-                        d.selected.push(r);
+                picks.push((
+                    "Tomorrow".into(),
+                    PopHit::RemindDay(1),
+                    self.remind_soon.is_none() && self.remind_day == 1,
+                ));
+                let (gap, chip_h) = (6.0 * s, 28.0 * s);
+                let chip_pad = 16.0 * s;
+                let widths = |fonts: &mut FontSystem, picks: &[(String, PopHit, bool)]| -> Vec<f32> {
+                    picks
+                        .iter()
+                        .map(|(t, ..)| label_width(&small_label(fonts, t, 12.0 * s, Weight::MEDIUM)) + chip_pad)
+                        .collect()
+                };
+                let mut ws = widths(fonts, &picks);
+                while picks.len() > 1 && ws.iter().sum::<f32>() + gap * (picks.len() - 1) as f32 > inner {
+                    picks.remove(picks.len() - 2);
+                    ws = widths(fonts, &picks);
+                }
+                let spare = (inner - ws.iter().sum::<f32>() - gap * (picks.len() - 1) as f32) / picks.len() as f32;
+                let mut cx = x + pad;
+                for ((text, hit, on), cw) in picks.into_iter().zip(ws) {
+                    let r = (cx, cy, cw + spare, chip_h);
+                    cx += r.2 + gap;
+                    if on {
+                        d.fills.push((r, 7.0 * s, pal.accent, 34, false));
                     } else {
                         d.tiles.push(r);
                     }
-                    let wd = small_label(fonts, &date.format("%a").to_string(), 10.0 * s, Weight::MEDIUM);
-                    let num = small_label(fonts, &date.format("%-d").to_string(), 13.5 * s, Weight::SEMIBOLD);
-                    let num_color = if k == 0 || selected { pal.accent } else { pal.text };
-                    let (wd_at, num_at) = (
-                        (r.0 + (dw - label_width(&wd)) / 2.0, r.1 + 4.0 * s),
-                        (r.0 + (dw - label_width(&num)) / 2.0, r.1 + 18.0 * s),
-                    );
-                    d.labels.push((wd, pal.secondary.text(230), wd_at));
-                    d.labels.push((num, num_color.text(255), num_at));
-                    d.cells.push((r, PopHit::RemindDay(k)));
+                    let b = small_label(fonts, &text, 12.0 * s, if on { Weight::SEMIBOLD } else { Weight::MEDIUM });
+                    centre(&mut d, b, r, if on { pal.accent.text(255) } else { pal.text.text(255) });
+                    d.cells.push((r, hit));
                 }
-                cy += dh + 10.0 * s;
+                cy += chip_h + 12.0 * s;
 
-                caption(fonts, &mut d, cy, "TIME");
-                cy += 16.0 * s;
-                let times = rs
-                    .times
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| {
-                        let open = reminder::at_day(now, self.remind_day, *t).is_some();
-                        (reminder::clock_label(*t), PopHit::RemindTime(i), false, open)
-                    })
-                    .collect();
-                chips(fonts, &mut d, cy, 28.0 * s, 4.0 * s, times);
-                cy += 32.0 * s;
-
-                // Fine-tune: [-1h] [-5m] [ 9:45 AM ✓ ] [+5m] [+1h]. The middle sets it.
-                let step = rs.minute_step.clamp(1, 60) as i64;
-                let (bw, gap, bh) = (38.0 * s, 4.0 * s, 28.0 * s);
-                let mid = inner - 4.0 * bw - 4.0 * gap;
-                let mut bx = x + pad;
-                for (i, minutes) in [-60, -step, 0, step, 60].into_iter().enumerate() {
-                    let width = if i == 2 { mid } else { bw };
-                    let r = (bx, cy, width, bh);
-                    bx += width + gap;
-                    if i == 2 {
-                        let open = reminder::at_day(now, self.remind_day, self.remind_time).is_some();
-                        let text = format!("{}  ✓", reminder::clock_label(self.remind_time));
-                        let b = small_label(fonts, &text, 12.5 * s, Weight::SEMIBOLD);
-                        let at = (r.0 + (r.2 - label_width(&b)) / 2.0, r.1 + (r.3 - label_h(&b)) / 2.0);
-                        if open {
-                            d.selected.push(r);
-                            d.labels.push((b, pal.accent.text(255), at));
-                            d.cells.push((r, PopHit::RemindSet));
-                        } else {
-                            // Already past on the chosen day.
-                            d.tiles.push(r);
-                            d.labels.push((b, pal.secondary.text(150), at));
-                        }
-                        continue;
+                // The month: its name, ‹ ›, weekday initials, then the days (past ones dimmed).
+                let first = month_start(today, self.remind_month);
+                let title = small_label(fonts, &first.format("%B %Y").to_string(), 13.0 * s, Weight::SEMIBOLD);
+                d.labels.push((title, pal.text.text(255), (x + pad + 2.0 * s, cy + 2.0 * s)));
+                let arrow = 24.0 * s;
+                let max_month = (MAX_REMIND_DAYS / 30) as i32;
+                for (i, (icon, delta)) in [(crate::icons::BACK, -1), (crate::icons::FORWARD, 1)].into_iter().enumerate()
+                {
+                    let r = (x + w - pad - (2 - i) as f32 * (arrow + 2.0 * s), cy - 2.0 * s, arrow, arrow);
+                    let open = (0..=max_month).contains(&(self.remind_month + delta));
+                    let b = crate::icons::label(fonts, icon, 14.0 * s);
+                    centre(&mut d, b, r, if open { pal.text.text(230) } else { pal.secondary.text(90) });
+                    if open {
+                        d.cells.push((r, PopHit::RemindMonth(delta)));
                     }
-                    let text = match minutes.abs() {
-                        60 => format!("{}1h", if minutes < 0 { "−" } else { "+" }),
-                        m => format!("{}{m}m", if minutes < 0 { "−" } else { "+" }),
+                }
+                cy += 26.0 * s;
+                let col = inner / 7.0;
+                for (i, wd) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+                    let r = (x + pad + i as f32 * col, cy, col, 16.0 * s);
+                    centre(&mut d, small_label(fonts, wd, 10.5 * s, Weight::SEMIBOLD), r, pal.secondary.text(220));
+                }
+                cy += 18.0 * s;
+                let lead = first.weekday().num_days_from_monday() as i64;
+                let next = month_start(today, self.remind_month + 1);
+                let days = (next - first).num_days();
+                let row_h = 30.0 * s;
+                let picked = today + chrono::Duration::days(self.remind_day);
+                for n in 0..days {
+                    let date = first + chrono::Duration::days(n);
+                    let slot = lead + n;
+                    let cell = (x + pad + (slot % 7) as f32 * col, cy + (slot / 7) as f32 * row_h, col, row_h);
+                    let dia = (26.0 * s).min(col - 2.0 * s);
+                    let dot = (cell.0 + (col - dia) / 2.0, cell.1 + (row_h - dia) / 2.0, dia, dia);
+                    let offset = (date - today).num_days();
+                    let open = (0..=MAX_REMIND_DAYS).contains(&offset);
+                    let (on, is_today) = (date == picked && self.remind_query.is_empty(), offset == 0);
+                    if on {
+                        d.fills.push((dot, dia / 2.0, pal.accent, 255, false));
+                    } else if is_today {
+                        d.fills.push((dot, dia / 2.0, pal.accent, 150, true));
+                    }
+                    let color = match (on, open, is_today) {
+                        (true, ..) => on_accent.text(255),
+                        (_, false, _) => pal.secondary.text(110),
+                        (_, _, true) => pal.accent.text(255),
+                        _ => pal.text.text(255),
                     };
-                    let b = small_label(fonts, &text, 11.5 * s, Weight::MEDIUM);
-                    let at = (r.0 + (r.2 - label_width(&b)) / 2.0, r.1 + (r.3 - label_h(&b)) / 2.0);
+                    let weight = if on || is_today { Weight::SEMIBOLD } else { Weight::NORMAL };
+                    centre(&mut d, small_label(fonts, &date.day().to_string(), 12.5 * s, weight), dot, color);
+                    if open {
+                        d.cells.push((dot, PopHit::RemindDay(offset)));
+                    }
+                }
+                let rows = (lead + days + 6) / 7;
+                cy += rows as f32 * row_h + 8.0 * s;
+
+                // The time: − [9:00 AM] +, by `minute_step`; then the configured times.
+                let step = rs.minute_step.clamp(1, 60) as i64;
+                let (bw, bh) = (30.0 * s, 30.0 * s);
+                for (i, minutes) in [-step, step].into_iter().enumerate() {
+                    let r = (if i == 0 { x + pad } else { x + w - pad - bw }, cy, bw, bh);
                     d.tiles.push(r);
-                    d.labels.push((b, pal.text.text(230), at));
+                    let icon = if minutes < 0 { crate::icons::DIVIDER } else { crate::icons::PLUS };
+                    centre(&mut d, crate::icons::label(fonts, icon, 14.0 * s), r, pal.text.text(230));
                     d.cells.push((r, PopHit::RemindStep(minutes)));
                 }
-                cy += bh + 10.0 * s;
-
-                caption(fonts, &mut d, cy, "REPEAT");
-                cy += 16.0 * s;
-                let repeats = Repeat::CHOICES
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (r, name))| (name.to_string(), PopHit::RemindRepeat(i), *r == self.remind_repeat, true))
-                    .collect();
-                chips(fonts, &mut d, cy, 28.0 * s, 4.0 * s, repeats);
-                cy += 28.0 * s;
-
-                if self.reminder.is_some() {
-                    d.bars.push(((x + 10.0 * s, cy + 6.0 * s, w - 20.0 * s, 1.0 * s), false));
-                    cy += 12.0 * s;
-                    let r = (x + pad, cy, inner, 28.0 * s);
-                    let b = small_label(fonts, "Remove reminder", 12.5 * s, Weight::MEDIUM);
-                    let at = (r.0 + 8.0 * s, r.1 + (r.3 - label_h(&b)) / 2.0);
-                    d.labels.push((b, pal.alert.text(255), at));
-                    d.cells.push((r, PopHit::RemindClear));
-                    cy += 28.0 * s;
+                let mid = (x + pad + bw + 6.0 * s, cy, inner - 2.0 * bw - 12.0 * s, bh);
+                d.fills.push((mid, 7.0 * s, pal.text, 14, false));
+                let clock =
+                    small_label(fonts, &self.remind_time.format("%-I:%M %p").to_string(), 14.5 * s, Weight::SEMIBOLD);
+                centre(&mut d, clock, mid, pal.text.text(255));
+                cy += bh + 6.0 * s;
+                let times: Vec<String> = rs.times.iter().map(|t| reminder::clock_label(*t)).collect();
+                if !times.is_empty() {
+                    let n = times.len() as f32;
+                    let tgap = 4.0 * s;
+                    let tw = (inner - tgap * (n - 1.0)) / n;
+                    let size = fitted(fonts, &times, tw - 6.0 * s, Weight::MEDIUM);
+                    for (i, text) in times.iter().enumerate() {
+                        let r = (x + pad + i as f32 * (tw + tgap), cy, tw, 26.0 * s);
+                        let on = self.remind_soon.is_none() && rs.times.get(i) == Some(&self.remind_time);
+                        if on {
+                            d.fills.push((r, 6.0 * s, pal.accent, 34, false));
+                        } else {
+                            d.tiles.push(r);
+                        }
+                        let b = small_label(fonts, text, size * s, if on { Weight::SEMIBOLD } else { Weight::MEDIUM });
+                        centre(&mut d, b, r, if on { pal.accent.text(255) } else { pal.text.text(255) });
+                        d.cells.push((r, PopHit::RemindTime(i)));
+                    }
+                    cy += 26.0 * s + 10.0 * s;
                 }
+
+                // Repeat: a segmented control.
+                let names: Vec<String> = Repeat::CHOICES.iter().map(|(_, n)| n.to_string()).collect();
+                let track = (x + pad, cy, inner, 28.0 * s);
+                d.fills.push((track, 8.0 * s, pal.text, 14, false));
+                let sw = (inner - 4.0 * s) / names.len() as f32;
+                let size = fitted(fonts, &names, sw - 6.0 * s, Weight::SEMIBOLD);
+                for (i, (rep, name)) in Repeat::CHOICES.iter().enumerate() {
+                    let r = (track.0 + 2.0 * s + i as f32 * sw, cy + 2.0 * s, sw, 24.0 * s);
+                    let on = *rep == self.remind_repeat;
+                    if on {
+                        d.fills.push((r, 6.0 * s, pal.base, 255, false));
+                        d.fills.push((r, 6.0 * s, pal.text, 30, true));
+                    }
+                    let b = small_label(fonts, name, size * s, if on { Weight::SEMIBOLD } else { Weight::MEDIUM });
+                    centre(&mut d, b, r, if on { pal.text.text(255) } else { pal.secondary.text(255) });
+                    d.cells.push((r, PopHit::RemindRepeat(i)));
+                }
+                cy += track.3 + 10.0 * s;
+                d.bars.push(((x + pad, cy, inner, 1.0 * s), false));
+                cy += 10.0 * s;
+
+                // The footer: when it will ring, Remove (if set), and Set.
+                let typed_parse = reminder::parse(self.remind_query.trim(), now).map(|(r, _)| {
+                    if r.repeat == Repeat::Once {
+                        r.repeating(self.remind_repeat)
+                    } else {
+                        r
+                    }
+                });
+                let due = reminder::at_day(now, self.remind_day, self.remind_time);
+                let (summary, ready) = match (typed, &typed_parse) {
+                    (true, Some(r)) => (r.describe(now), true),
+                    (true, None) => ("Not a time yet".to_string(), false),
+                    (false, _) => match due {
+                        Some(due) => (Reminder::once(due).repeating(self.remind_repeat).describe(now), true),
+                        None => ("That time has passed".to_string(), false),
+                    },
+                };
+                let set = small_label(fonts, "Set", 13.0 * s, Weight::SEMIBOLD);
+                let set_r = (x + w - pad - label_width(&set) - 28.0 * s, cy, label_width(&set) + 28.0 * s, 30.0 * s);
+                d.fills.push((
+                    set_r,
+                    8.0 * s,
+                    if ready { pal.accent } else { pal.secondary },
+                    if ready { 255 } else { 90 },
+                    false,
+                ));
+                centre(&mut d, set, set_r, if ready { on_accent } else { theme::WHITE }.text(255));
+                if ready {
+                    d.cells.push((set_r, PopHit::RemindSet));
+                }
+                let mut left_room = set_r.0 - (x + pad) - 8.0 * s;
+                if self.reminder.is_some() {
+                    let rm = small_label(fonts, "Remove", 12.5 * s, Weight::MEDIUM);
+                    let rm_r = (set_r.0 - label_width(&rm) - 22.0 * s, cy, label_width(&rm) + 16.0 * s, 30.0 * s);
+                    centre(&mut d, rm, rm_r, pal.alert.text(255));
+                    d.cells.push((rm_r, PopHit::RemindClear));
+                    left_room = rm_r.0 - (x + pad) - 6.0 * s;
+                }
+                let sum = ellipsized(fonts, &summary, 12.0 * s, Weight::MEDIUM, left_room.max(0.0));
+                let color = if ready { pal.secondary.text(255) } else { pal.alert.text(220) };
+                let sum_y = cy + (30.0 * s - label_h(&sum)) / 2.0;
+                d.labels.push((sum, color, (x + pad + 2.0 * s, sum_y)));
+                cy += 30.0 * s;
                 d.rect = (x, y, w, cy + pad - y);
             }
             Popover::Emoji { sel, .. } => {
@@ -4041,6 +4489,76 @@ impl Note {
                     d.cells.push((r, PopHit::Shortcode(emoji)));
                 }
             }
+            Popover::History => {
+                // Every kept version is listed; the window grows below the card to fit (`fit_popover`).
+                let (row, pad, header) = (42.0 * s, 6.0 * s, 30.0 * s);
+                let w = (260.0 * s).min(kw - 24.0 * s);
+                let shown = self.history.len();
+                let h = header + shown.max(1) as f32 * row + pad;
+                let x = kx + kw - 12.0 * s - w;
+                let y = ky + (self.st.top_bar - 4.0) * s;
+                d.rect = (x, y, w, h);
+                let title = small_label(fonts, "History", 11.5 * s, Weight::MEDIUM);
+                d.labels.push((title, pal.secondary.text(255), (x + 12.0 * s, y + 9.0 * s)));
+                if self.history.is_empty() {
+                    let t = small_label(fonts, "No earlier versions yet", 13.0 * s, Weight::NORMAL);
+                    let at = (x + 12.0 * s, y + header + (row - label_h(&t)) / 2.0);
+                    d.labels.push((t, pal.secondary.text(255), at));
+                }
+                let bin_w = 26.0 * s;
+                for (i, (_, at, body)) in self.history.iter().take(shown).enumerate() {
+                    let r = (x + pad, y + header + i as f32 * row, w - 2.0 * pad, row);
+                    let when = small_label(fonts, &when_label(*at), 13.0 * s, Weight::MEDIUM);
+                    d.labels.push((when, pal.text.text(255), (r.0 + 8.0 * s, r.1 + 4.0 * s)));
+                    // What follows the title tells versions apart (they usually share it).
+                    let rest = text_lines(body).skip(1).take(3).collect::<Vec<_>>().join(" · ");
+                    let text = if rest.is_empty() { title_of(body) } else { rest };
+                    let preview = ellipsized(fonts, &text, 11.5 * s, Weight::NORMAL, r.2 - 16.0 * s - bin_w);
+                    d.labels.push((preview, pal.secondary.text(255), (r.0 + 8.0 * s, r.1 + 22.0 * s)));
+                    // A bin on the right of the row under the pointer deletes that version.
+                    let bin = (r.0 + r.2 - bin_w - 6.0 * s, r.1 + (row - bin_w) / 2.0, bin_w, bin_w);
+                    let on_bin = self.pop_hover == Some(PopHit::DeleteVersion(i));
+                    if on_bin || self.pop_hover == Some(PopHit::Version(i)) {
+                        if on_bin {
+                            d.selected.push(r);
+                        }
+                        let b = crate::icons::label(fonts, crate::icons::TRASH, 14.0 * s);
+                        let at = (bin.0 + (bin_w - label_width(&b)) / 2.0, bin.1 + (bin_w - label_h(&b)) / 2.0);
+                        d.labels.push((b, if on_bin { pal.alert } else { pal.secondary }.text(255), at));
+                    }
+                    d.cells.push((bin, PopHit::DeleteVersion(i)));
+                    d.cells.push((r, PopHit::Version(i)));
+                }
+            }
+            Popover::Link { sel, .. } => {
+                let (cx, cy, _, _) = self.content_rect();
+                let (row, pad) = (30.0 * s, 6.0 * s);
+                let w = (240.0 * s).min(kw - 16.0 * s);
+                let h = self.link_items.len() as f32 * row + 2.0 * pad;
+                let (caret_x, caret_top, caret_h) =
+                    self.caret_geom(self.to_display(self.doc.cursor)).unwrap_or((0.0, 0.0, 0.0));
+                let x = (cx + caret_x - 12.0 * s).clamp(kx + 8.0 * s, (kx + kw - 8.0 * s - w).max(kx + 8.0 * s));
+                let line_y = cy + caret_top - self.scroll;
+                let mut y = line_y + caret_h + 4.0 * s;
+                if y + h > ky + kh - 6.0 * s {
+                    y = line_y - 4.0 * s - h;
+                }
+                let y = y.max(ky + 6.0 * s);
+                d.rect = (x, y, w, h);
+                for (j, (_, title)) in self.link_items.iter().enumerate() {
+                    let r = (x + pad, y + pad + j as f32 * row, w - 2.0 * pad, row);
+                    if j == sel {
+                        d.selected.push(r);
+                    }
+                    let icon = crate::icons::label(fonts, crate::icons::NOTE, 14.0 * s);
+                    let at = (r.0 + 8.0 * s, r.1 + (row - label_h(&icon)) / 2.0);
+                    d.labels.push((icon, pal.secondary.text(255), at));
+                    let l = ellipsized(fonts, title, 13.0 * s, Weight::NORMAL, r.2 - 36.0 * s);
+                    let at = (r.0 + 28.0 * s, r.1 + (row - label_h(&l)) / 2.0);
+                    d.labels.push((l, pal.text.text(255), at));
+                    d.cells.push((r, PopHit::NoteLink(j)));
+                }
+            }
             Popover::More => {
                 // Move to list · compact view · (divider) · delete, kept at the bottom and
                 // guarded by a second click.
@@ -4048,7 +4566,7 @@ impl Note {
                 let w = (210.0 * s).min(kw - 24.0 * s);
                 let desks = if self.desktop_list.len() > 1 { self.desktop_list.len() } else { 0 };
                 let desk_h = if desks > 0 { sep + 22.0 * s + desks as f32 * row } else { 0.0 };
-                let fixed = header + 2.0 * row + 2.0 * sep + pad + desk_h;
+                let fixed = header + 4.0 * row + 2.0 * sep + pad + desk_h;
                 let room = (ky + kh - 8.0 * s) - (ky + self.st.top_bar * s) - fixed;
                 let shown = lists.len().min((room / row).floor().max(1.0) as usize);
                 let h = fixed + shown as f32 * row;
@@ -4058,8 +4576,8 @@ impl Note {
                 let title = small_label(fonts, "Move to list", 11.5 * s, Weight::MEDIUM);
                 d.labels.push((title, pal.secondary.text(255), (x + 12.0 * s, y + 8.0 * s)));
                 let tick = |fonts: &mut FontSystem, d: &mut PopDraw, r: (f32, f32, f32, f32)| {
-                    let t = small_label(fonts, "✓", 13.0 * s, Weight::SEMIBOLD);
-                    let at = (r.0 + 9.0 * s, r.1 + (row - label_h(&t)) / 2.0);
+                    let t = crate::icons::label(fonts, crate::icons::CHECK, 15.0 * s);
+                    let at = (r.0 + 7.0 * s, r.1 + (row - label_h(&t)) / 2.0);
                     d.labels.push((t, pal.accent.text(255), at));
                 };
                 let mut ry = y + header;
@@ -4107,15 +4625,24 @@ impl Note {
                 }
                 divider(&mut d, ry);
                 ry += sep;
-                let r = (x + pad, ry, w - 2.0 * pad, row);
-                let label = small_label(fonts, "Compact view", 13.5 * s, Weight::NORMAL);
-                let at = (r.0 + 28.0 * s, r.1 + (row - label_h(&label)) / 2.0);
-                d.labels.push((label, pal.text.text(255), at));
-                if self.compact {
-                    tick(fonts, &mut d, r);
+                let actions = [
+                    (crate::icons::COMPACT, "Compact view", PopHit::Compact),
+                    (crate::icons::HISTORY, "History", PopHit::History),
+                    (crate::icons::EXPORT, "Export as Markdown", PopHit::Export),
+                ];
+                for (icon, text, hit) in actions {
+                    let r = (x + pad, ry, w - 2.0 * pad, row);
+                    // Compact view's icon turns accent while it's on.
+                    let on = hit == PopHit::Compact && self.compact;
+                    let i = crate::icons::label(fonts, icon, 15.0 * s);
+                    let at = (r.0 + 7.0 * s, r.1 + (row - label_h(&i)) / 2.0);
+                    d.labels.push((i, if on { pal.accent } else { pal.secondary }.text(255), at));
+                    let label = small_label(fonts, text, 13.5 * s, Weight::NORMAL);
+                    let at = (r.0 + 28.0 * s, r.1 + (row - label_h(&label)) / 2.0);
+                    d.labels.push((label, pal.text.text(255), at));
+                    d.cells.push((r, hit));
+                    ry += row;
                 }
-                d.cells.push((r, PopHit::Compact));
-                ry += row;
                 divider(&mut d, ry);
                 ry += sep;
                 let r = (x + pad, ry, w - 2.0 * pad, row);
@@ -4123,8 +4650,8 @@ impl Note {
                 let label = small_label(fonts, text, 13.5 * s, Weight::MEDIUM);
                 let at = (r.0 + 28.0 * s, r.1 + (row - label_h(&label)) / 2.0);
                 d.labels.push((label, pal.alert.text(255), at));
-                let bin = small_label(fonts, "🗑", 12.0 * s, Weight::NORMAL);
-                let at = (r.0 + 8.0 * s, r.1 + (row - label_h(&bin)) / 2.0);
+                let bin = crate::icons::label(fonts, crate::icons::TRASH, 15.0 * s);
+                let at = (r.0 + 7.0 * s, r.1 + (row - label_h(&bin)) / 2.0);
                 d.labels.push((bin, pal.alert.text(255), at));
                 d.cells.push((r, PopHit::Delete));
             }
@@ -4151,7 +4678,7 @@ impl Note {
                 for (j, &i) in items.iter().enumerate().skip(start).take(shown) {
                     let r = (x + pad, y + header + (j - start) as f32 * row, w - 2.0 * pad, row);
                     let tile = (r.0 + 6.0 * s, r.1 + 5.0 * s, 22.0 * s, 22.0 * s);
-                    let t = small_label(fonts, SLASH[i].tile, 11.0 * s, Weight::SEMIBOLD);
+                    let t = crate::icons::label(fonts, SLASH[i].tile, 14.0 * s);
                     let at = (tile.0 + (tile.2 - label_width(&t)) / 2.0, tile.1 + (tile.3 - label_h(&t)) / 2.0);
                     d.labels.push((t, pal.text.text(230), at));
                     let l = small_label(fonts, SLASH[i].label, 13.5 * s, Weight::NORMAL);
@@ -4545,6 +5072,21 @@ impl Note {
             return;
         }
         let zone = self.zone(x, y);
+        let link = match zone {
+            Zone::Text if self.popover.is_none() => self.link_under(x, y, shared),
+            _ => None,
+        };
+        match (&self.link_hint, link) {
+            (Some(h), Some((range, _))) if h.range == range => {}
+            (_, Some((range, label))) => {
+                if self.link_hint.as_ref().is_some_and(|h| h.shown) {
+                    self.needs_paint = true;
+                }
+                self.link_hint = Some(LinkHint { range, label, since: Instant::now(), shown: false });
+            }
+            (Some(_), None) => self.hide_link_hint(),
+            (None, None) => {}
+        }
         let hover = match zone {
             Zone::Button(a) => Some(a),
             _ => None,
@@ -4585,7 +5127,8 @@ impl Note {
             Zone::Bar | Zone::TabBar | Zone::Outside => CursorIcon::Default,
             Zone::Text => {
                 let off = self.hit_window(x, y);
-                let link = !self.raw_line_at(off) && self.link_at(off).is_some();
+                let link = (!self.raw_line_at(off) && self.link_at(off).is_some())
+                    || (self.link_hint.is_some() && self.open_key_held());
                 let player = self.audio_hit(x, y).is_some();
                 if self.checkbox_at(off).is_some() || link || player {
                     CursorIcon::Pointer
@@ -4616,8 +5159,51 @@ impl Note {
         }
         None
     }
+    /// The link (web or `[[note]]`) under a window point, as (doc range, hint text).
+    fn link_under(&self, x: f64, y: f64, shared: &Shared) -> Option<(std::ops::Range<usize>, String)> {
+        let off = self.hit_window(x, y);
+        let (ls, le) = self.doc.line_bounds(off);
+        let line = &self.doc.text[ls..le];
+        let col = off.saturating_sub(ls).min(line.len());
+        let key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+        let (range, label) = if let Some((r, title)) = markdown::note_link_span(line, col) {
+            let lower = title.to_lowercase();
+            let exists = shared.titles.iter().any(|(id, t)| *id != self.id && t.trim().to_lowercase() == lower);
+            (r, format!("{key}+click to {} note", if exists { "open" } else { "create" }))
+        } else if let Some((r, _)) = markdown::link_span(line, col) {
+            (r, format!("{key}+click to open"))
+        } else {
+            return None;
+        };
+        let range = ls + range.start..ls + range.end;
+        // Only over the link's own text, not the empty space past the end of its line.
+        let (cx, cy, _, _) = self.content_rect();
+        let (px, py) = (x as f32 - cx, y as f32 - cy + self.scroll);
+        let rects =
+            self.span_rects(self.cursor_at(self.to_display(range.start)), self.cursor_at(self.to_display(range.end)));
+        rects
+            .iter()
+            .any(|&(rx, ry, rw, rh)| px >= rx - 2.0 && px <= rx + rw + 2.0 && py >= ry && py <= ry + rh)
+            .then_some((range, label))
+    }
+
+    /// Ctrl (⌘ on macOS) is down: a click on a link opens it.
+    fn open_key_held(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            self.mods.super_key()
+        } else {
+            self.mods.control_key()
+        }
+    }
+
+    fn hide_link_hint(&mut self) {
+        if self.link_hint.take().is_some_and(|h| h.shown) {
+            self.needs_paint = true;
+        }
+    }
 
     fn on_press(&mut self, shared: &mut Shared) -> Option<Cmd> {
+        self.hide_link_hint();
         let (x, y) = self.pointer;
         let zone = self.zone(x, y);
         if self.popover.is_some() && !matches!(zone, Zone::Popover) {
@@ -4727,6 +5313,14 @@ impl Note {
                         return None;
                     }
                 }
+                // `[[note links]]` open with the modifier, as the hover hint says.
+                let mod_open = if cfg!(target_os = "macos") { self.mods.super_key() } else { self.mods.control_key() };
+                if mod_open && count == 1 {
+                    let (ls, le) = self.doc.line_bounds(off);
+                    if let Some(title) = markdown::note_link_at(&self.doc.text[ls..le], off - ls) {
+                        return Some(Cmd::OpenNote(title.to_string()));
+                    }
+                }
                 // A to-do's box toggles on a single click, even on a line that also has a link.
                 if let (1, false, Some((ls, le))) = (count, shift, self.checkbox_at(off)) {
                     self.doc.toggle_check_at_line(ls, le);
@@ -4737,7 +5331,6 @@ impl Note {
                 // A single click opens a link shown as such. On the caret's line the raw
                 // Markdown (`[text](url)`) is shown for editing, so there it still takes
                 // Ctrl/Cmd+click.
-                let mod_open = if cfg!(target_os = "macos") { self.mods.super_key() } else { self.mods.control_key() };
                 if count == 1 && !shift && (mod_open || !self.raw_line_at(off)) {
                     if let Some(url) = self.link_at(off) {
                         crate::input::open_link(url, shared.config.general.file_manager);
@@ -4938,6 +5531,72 @@ impl Note {
         if self.ringing {
             self.ring_at = Instant::now() - Duration::from_secs_f32(PULSE / 2.0);
         }
+        // A `[[` being typed on a line of its own (taken away again for the other scenes).
+        const LINK_DEMO: &str = "\nSee also [[";
+        // A web link and a note link side by side, the note link's Ctrl+click hint showing.
+        const HINT_DEMO: &str = "\n[Trail map](https://maps.app) · See [[Groceries]]";
+        // Take the other scenes' lines away first, so each scene adds to a clean note.
+        if menu != Some("hint") && self.doc.text.ends_with(HINT_DEMO) {
+            let start = self.doc.text.len() - HINT_DEMO.len();
+            let end = self.doc.text.len();
+            self.doc.replace(start..end, "", EditKind::Other);
+            self.link_hint = None;
+            self.layout_dirty = true;
+        }
+        if menu != Some("link") && self.doc.text.ends_with(LINK_DEMO) {
+            let start = self.doc.text.len() - LINK_DEMO.len();
+            let end = self.doc.text.len();
+            self.doc.replace(start..end, "", EditKind::Other);
+            // Out of typing again, so no line shows its syntax.
+            self.focused = false;
+            self.editing = false;
+            self.link_items.clear();
+            self.layout_dirty = true;
+        }
+        if menu == Some("hint") && !self.doc.text.ends_with(HINT_DEMO) {
+            let end = self.doc.text.len();
+            self.doc.replace(end..end, HINT_DEMO, EditKind::Other);
+            let at = self.doc.text.find("[[Groceries]]").unwrap_or(end);
+            let label = format!("{}+click to open note", if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" });
+            self.link_hint =
+                Some(LinkHint { range: at..at + "[[Groceries]]".len(), label, since: Instant::now(), shown: true });
+            self.focused = false;
+            self.editing = false;
+            self.layout_dirty = true;
+        }
+        if menu == Some("link") && !self.doc.text.ends_with(LINK_DEMO) {
+            let end = self.doc.text.len();
+            self.doc.replace(end..end, LINK_DEMO, EditKind::Other);
+        }
+        if menu == Some("link") {
+            self.doc.anchor = None;
+            self.doc.cursor = self.doc.text.len();
+            self.focused = true;
+            self.editing = true;
+            self.caret_on = true;
+            self.popover = None;
+            self.validate_link(shared);
+            self.layout_dirty = true;
+        }
+        if menu == Some("history") {
+            let now = Local::now().timestamp();
+            let first = self.doc.text.lines().next().unwrap_or("").to_string();
+            self.show_history(vec![
+                (1, now - 7 * 60, self.doc.text.clone()),
+                (2, now - 3 * 3600, format!("{first}\n- [ ] Book the train")),
+                (3, now - 27 * 3600, first.clone()),
+                (
+                    4,
+                    now - 4 * 86_400,
+                    "# Trip ideas
+- Lisbon or Porto
+- Book by Friday"
+                        .into(),
+                ),
+            ]);
+            // The pointer on a row, so its bin shows.
+            self.pop_hover = Some(PopHit::Version(1));
+        }
         let action = match menu {
             Some("more") => Some(Action::More),
             Some("remind") => Some(Action::Remind),
@@ -4989,6 +5648,12 @@ impl Note {
     pub fn trim(&mut self) {
         self.surface.trim();
         self.doc.fold_all();
+        if self.popover != Some(Popover::History) {
+            self.history = Vec::new();
+        }
+        if !matches!(self.popover, Some(Popover::Link { .. })) {
+            self.link_items = Vec::new();
+        }
         if self.cell_widths.len() > 256 {
             self.cell_widths.clear();
         }
@@ -5121,7 +5786,7 @@ impl Note {
             }
         } else {
             // With a reminder set, its badge opens the reminder menu instead of a button.
-            let clock = self.reminder.is_none().then_some((Icon::Clock, Action::Remind));
+            let clock = self.reminder.is_none().then_some((Icon::Bell, Action::Remind));
             for (icon, action) in [
                 Some((Icon::More, Action::More)),
                 clock,
@@ -5342,7 +6007,7 @@ impl Note {
             |rect, draw, action, alpha| BarItem { rect, action, draw, color, alpha, pill: None, fade: false, clip };
         let open = (!pending).then_some(Action::Remind);
         items.push(BarItem { pill, ..part((left, chip_y, chip_w, chip_h), Draw::Nothing, open, 0) });
-        items.push(part((left + pad, chip_y, icon_w, chip_h), Draw::Icon(Icon::Clock), None, alpha));
+        items.push(part((left + pad, chip_y, icon_w, chip_h), Draw::Icon(Icon::Bell), None, alpha));
         items.push(part((left + pad + icon_w + gap, chip_y, lw, chip_h), Draw::Label(label), None, alpha));
         if x_w > 0.0 {
             let xr = (left + pad + icon_w + gap + lw, chip_y + 3.0 * s, x_w, chip_h - 6.0 * s);
@@ -5458,7 +6123,7 @@ impl Note {
                 Some((ls, m)) if self.doc.line_bounds(self.to_doc(r.start)).0 == *ls => m.value(),
                 _ => 1.0,
             };
-            if matches!(d, Deco::CodePill | Deco::Badge(_)) {
+            if matches!(d, Deco::CodePill | Deco::Badge(_) | Deco::NoteLink) {
                 decos.extend(rects.iter().map(|&q| (q, *d, 1.0)));
             } else if let Some(first) = rects.first() {
                 // Union across wrapped runs.
@@ -5471,6 +6136,7 @@ impl Note {
         }
         let font_px = self.st.font_size * s * self.zoom as f32 / 100.0;
         let pop = self.pop_layout(&shared.lists, &shared.config.reminders, &mut shared.fonts);
+        let hint = self.hint_layout(&mut shared.fonts);
         self.pop_rect = pop.as_ref().map(|p| p.rect);
         self.hue_strip = pop.as_ref().and_then(|p| p.hue.map(|(r, _)| r));
         self.pop_hits = pop.as_ref().map(|p| p.cells.clone()).unwrap_or_default();
@@ -5508,6 +6174,7 @@ impl Note {
         let image_rows = &self.images;
         let mut audio_rows = std::mem::take(&mut self.audio);
         let playback = audio::playback();
+        let hang = &self.hang;
         let (fonts, swash) = (&mut shared.fonts, &mut shared.swash);
 
         self.surface.paint(width, height, opacity, |data| {
@@ -5623,6 +6290,11 @@ impl Note {
                             let ph = (font_px * 1.4).min(lh);
                             let p = gfx::rounded_rect(cx + x - 3.0 * s, y + (lh - ph) / 2.0, rw + 6.0 * s, ph, 5.0 * s);
                             (p, wash, 255)
+                        }
+                        Deco::NoteLink => {
+                            let ph = (font_px * 1.4).min(lh);
+                            let p = gfx::rounded_rect(cx + x - 3.0 * s, y + (lh - ph) / 2.0, rw + 6.0 * s, ph, 5.0 * s);
+                            (p, pal.accent, if pal.dark { 52 } else { 34 })
                         }
                         Deco::Rule => {
                             (gfx::rounded_rect(cx, y + lh / 2.0 - 0.5 * s, cw, s.max(1.0), 0.5 * s), pal.secondary, 90)
@@ -5881,7 +6553,7 @@ impl Note {
             };
             // The buffer is scrolled itself: its runs are relative to the top of the view.
             let origin = (cx as i32, cy.round() as i32);
-            gfx::draw_text(buffer, fonts, swash, pal.text.text(255), data, width, text_clip, origin);
+            gfx::draw_text_hung(buffer, fonts, swash, pal.text.text(255), data, width, text_clip, origin, hang);
 
             let full = Clip { x0: 0, y0: 0, x1: width as i32, y1: height as i32 };
             for item in bar {
@@ -5986,6 +6658,17 @@ impl Note {
                     gfx::composite(data, &layer, width, height, pop_t, k, anchor, (1.0 - pop_t) * -6.0 * s);
                 }
             }
+            // The Ctrl+click hint: a small pill under the link, in the text's colour.
+            if let Some(((hx, hy, hw, hh), mut label, at)) = hint {
+                if let Some(mut pm) = PixmapMut::from_bytes(data, width, height) {
+                    if let Some(p) = gfx::rounded_rect(hx, hy, hw, hh, hh / 2.0) {
+                        gfx::fill_path(&mut pm, &p, pal.text, 235);
+                    }
+                }
+                let clip = Clip { x0: 0, y0: 0, x1: width as i32, y1: height as i32 };
+                let ink = if pal.dark { Rgb(0x1E, 0x1E, 0x1E) } else { theme::WHITE };
+                gfx::draw_text(&mut label, fonts, swash, ink.text(255), data, width, clip, at);
+            }
             gfx::rescale(data, width, height, appear, (kx + kw / 2.0, ky + kh / 2.0));
         });
         self.audio = audio_rows;
@@ -6065,6 +6748,15 @@ fn draw_popover(
             if let Some(p) = gfx::circle(mx, hy + hh / 2.0, hh * 0.75) {
                 gfx::fill_path(&mut pm, &p, theme::hue_sample(h, pal.dark), 255);
                 gfx::stroke_path(&mut pm, &p, 2.0 * s, theme::WHITE, 255);
+            }
+        }
+    }
+    for &((fx, fy, fw, fh), radius, color, alpha, outline) in &pop.fills {
+        if let Some(p) = gfx::rounded_rect(fx, fy, fw, fh, radius) {
+            if outline {
+                gfx::stroke_path(&mut pm, &p, 1.5 * s, color, alpha);
+            } else {
+                gfx::fill_path(&mut pm, &p, color, alpha);
             }
         }
     }
@@ -6187,8 +6879,17 @@ fn attrs_for(f: Flags, pal: &Palette, size: f32, line: f32) -> Attrs<'static> {
     if f & CODE != 0 {
         a = a.family(Family::Monospace).metrics(Metrics::new(size * 0.86, line)).color(pal.code.text(255));
     }
+    if f & NOTE_LINK != 0 {
+        // A [[note]] sits on an accent chip (painted with the decorations), so no underline.
+        a = a.color(pal.accent.text(255)).weight(Weight::MEDIUM);
+    }
     if f & LINK != 0 {
-        a = a.underline(UnderlineStyle::Single).underline_color(pal.secondary.text(140));
+        // Web links: the note's accent, a little heavier, underlined.
+        a = a
+            .color(pal.accent.text(255))
+            .weight(Weight::MEDIUM)
+            .underline(UnderlineStyle::Single)
+            .underline_color(pal.accent.text(150));
     }
     if f & (STRIKE | DONE) != 0 {
         a = a.strikethrough().color(pal.secondary.text(255));
@@ -6209,6 +6910,32 @@ fn attrs_for(f: Flags, pal: &Palette, size: f32, line: f32) -> Attrs<'static> {
         a = a.color(pal.text.text(0)).metrics(Metrics::new(0.05, line));
     }
     a
+}
+
+/// The caret in a menu's text field, at `text_x + typed_w` (where the next character goes).
+fn field_caret(d: &mut PopDraw, field: gfx::Rect, text_x: f32, typed_w: f32, s: f32) {
+    let x = if typed_w > 0.0 { text_x + typed_w + 1.0 * s } else { text_x - 3.0 * s };
+    d.bars.push(((x, field.1 + 7.0 * s, 1.5 * s, field.3 - 14.0 * s), true));
+}
+
+/// When an earlier version was kept: "5 min ago", "Today 3:10 PM", "Yesterday 9 AM", "Mon 3 Nov 9 AM".
+fn when_label(at: i64) -> String {
+    use chrono::{TimeZone, Timelike};
+    let Some(t) = Local.timestamp_opt(at, 0).single() else { return String::new() };
+    let now = Local::now();
+    let mins = (now.timestamp() - at) / 60;
+    let clock = t.format(if t.minute() == 0 { "%-I %p" } else { "%-I:%M %p" });
+    if mins < 1 {
+        "Just now".into()
+    } else if mins < 60 {
+        format!("{mins} min ago")
+    } else if t.date_naive() == now.date_naive() {
+        format!("Today {clock}")
+    } else if now.date_naive().pred_opt() == Some(t.date_naive()) {
+        format!("Yesterday {clock}")
+    } else {
+        format!("{} {clock}", t.format("%a %-d %b"))
+    }
 }
 
 /// A note's title: its first line of text without markdown marks.
@@ -6351,20 +7078,33 @@ fn draw_icon(pm: &mut PixmapMut, icon: Icon, cx: f32, cy: f32, s: f32, c: Rgb, a
             line(pm, &[(cx - r, cy + r), (cx + r, cy - r)]);
         }
         Icon::Mode(Mode::Normal) => {
-            // Two stacked cards: an ordinary window.
-            if let Some(p) = gfx::rounded_rect(cx - 5.0 * s, cy - 3.0 * s, 9.0 * s, 8.0 * s, 2.0 * s) {
+            // A window: an ordinary one, among the others.
+            if let Some(p) = gfx::rounded_rect(cx - 6.0 * s, cy - 5.0 * s, 12.0 * s, 10.0 * s, 2.0 * s) {
                 gfx::stroke_path(pm, &p, lw, c, alpha);
             }
-            line(pm, &[(cx - 2.5 * s, cy - 5.5 * s), (cx + 6.5 * s, cy - 5.5 * s), (cx + 6.5 * s, cy + 2.0 * s)]);
+            line(pm, &[(cx - 6.0 * s, cy - 1.8 * s), (cx + 6.0 * s, cy - 1.8 * s)]);
         }
-        Icon::Mode(m) => {
-            // Arrow towards a bar: up = always on top, down = pinned to desktop.
-            let d = if m == Mode::OnTop { -1.0 } else { 1.0 };
-            let r = 5.0 * s;
-            line(pm, &[(cx - r, cy + d * r), (cx + r, cy + d * r)]);
-            line(pm, &[(cx, cy - d * r * 0.9), (cx, cy + d * r * 0.4)]);
-            let tip = cy + d * r * 0.4;
-            line(pm, &[(cx - 3.0 * s, tip - d * 3.0 * s), (cx, tip), (cx + 3.0 * s, tip - d * 3.0 * s)]);
+        Icon::Mode(Mode::OnTop) => {
+            // A pin: kept above everything.
+            let head = [
+                (cx - 2.0 * s, cy - 5.5 * s),
+                (cx - 2.0 * s, cy - 1.8 * s),
+                (cx - 4.2 * s, cy + 0.8 * s),
+                (cx + 4.2 * s, cy + 0.8 * s),
+                (cx + 2.0 * s, cy - 1.8 * s),
+                (cx + 2.0 * s, cy - 5.5 * s),
+            ];
+            line(pm, &head);
+            line(pm, &[(cx - 3.2 * s, cy - 5.5 * s), (cx + 3.2 * s, cy - 5.5 * s)]);
+            line(pm, &[(cx, cy + 0.8 * s), (cx, cy + 6.0 * s)]);
+        }
+        Icon::Mode(_) => {
+            // A monitor: part of the desktop, behind the windows.
+            if let Some(p) = gfx::rounded_rect(cx - 6.0 * s, cy - 5.5 * s, 12.0 * s, 8.5 * s, 1.8 * s) {
+                gfx::stroke_path(pm, &p, lw, c, alpha);
+            }
+            line(pm, &[(cx, cy + 3.0 * s), (cx, cy + 5.5 * s)]);
+            line(pm, &[(cx - 3.2 * s, cy + 5.5 * s), (cx + 3.2 * s, cy + 5.5 * s)]);
         }
         Icon::Swatch(color) => {
             if let Some(p) = gfx::circle(cx, cy, 5.5 * s) {
@@ -6388,6 +7128,20 @@ fn draw_icon(pm: &mut PixmapMut, icon: Icon, cx: f32, cy: f32, s: f32, c: Rgb, a
                 }
             }
             line(pm, &[(cx - 2.6 * s, cy + 1.6 * s), (cx, cy + 3.0 * s), (cx + 2.6 * s, cy + 1.6 * s)]);
+        }
+        Icon::Bell => {
+            // A bell: a dome flaring out to its rim, and the clapper under it.
+            let (r, top) = (3.6 * s, cy - 1.4 * s);
+            let mut body = vec![(cx - 5.2 * s, cy + 3.0 * s), (cx - r, cy + 1.2 * s)];
+            for i in 0..=14 {
+                let a = std::f32::consts::PI * (1.0 - i as f32 / 14.0);
+                body.push((cx + r * a.cos(), top - r * a.sin()));
+            }
+            body.extend([(cx + r, cy + 1.2 * s), (cx + 5.2 * s, cy + 3.0 * s)]);
+            if let Some(p) = gfx::polyline(&body, true) {
+                gfx::stroke_path(pm, &p, lw, c, alpha);
+            }
+            line(pm, &[(cx - 1.5 * s, cy + 4.8 * s), (cx, cy + 5.8 * s), (cx + 1.5 * s, cy + 4.8 * s)]);
         }
         Icon::Clock => {
             if let Some(p) = gfx::circle(cx, cy, 5.0 * s) {
@@ -6464,6 +7218,22 @@ fn draw_image_placeholder(pm: &mut PixmapMut, r: gfx::Rect, s: f32, pal: &Palett
             gfx::stroke_path(pm, &p, 2.0 * s, pal.alert, 230);
         }
     }
+}
+
+/// How far ahead the reminder calendar goes, in days.
+const MAX_REMIND_DAYS: i64 = 400;
+
+/// Whole months from `from`'s month to `to`'s.
+fn month_offset(from: chrono::NaiveDate, to: chrono::NaiveDate) -> i32 {
+    use chrono::Datelike;
+    (to.year() - from.year()) * 12 + to.month() as i32 - from.month() as i32
+}
+
+/// The first day of the month `offset` months after `today`'s.
+fn month_start(today: chrono::NaiveDate, offset: i32) -> chrono::NaiveDate {
+    use chrono::Datelike;
+    let m = today.year() * 12 + today.month0() as i32 + offset;
+    chrono::NaiveDate::from_ymd_opt(m.div_euclid(12), m.rem_euclid(12) as u32 + 1, 1).unwrap_or(today)
 }
 
 /// The part of a note window that takes clicks (physical px: x, y, w, h), given its card and
