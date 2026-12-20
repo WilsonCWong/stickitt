@@ -14,6 +14,7 @@ use crate::tray::{Hints, Tray, TrayCmd};
 use chrono::Local;
 use cosmic_text::{FontSystem, SwashCache};
 use global_hotkey::hotkey::HotKey;
+#[cfg(not(target_os = "linux"))]
 use global_hotkey::GlobalHotKeyManager;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -87,6 +88,7 @@ fn big_note() -> String {
 /// Events from outside the window system.
 #[derive(Debug)]
 pub enum UserEvent {
+    #[cfg(not(target_os = "linux"))]
     Hotkey(u32),
     /// A tray menu item, by id.
     Menu(String),
@@ -97,6 +99,15 @@ pub enum UserEvent {
     Images,
     /// An audio fetch finished, or playback started, paused or ended.
     Audio,
+    /// A global shortcut, or `stickit <action>` run from a terminal or the desktop's own keys.
+    #[cfg(target_os = "linux")]
+    Global(GlobalAction),
+    /// The desktop can't do global shortcuts for us.
+    #[cfg(target_os = "linux")]
+    NoPortalShortcuts,
+    /// The desktop went dark, or light.
+    #[cfg(target_os = "linux")]
+    SystemTheme(bool),
     /// `stickit mcp` queued edits from an AI agent.
     AgentEdits,
     /// A display was connected, disconnected or changed.
@@ -122,7 +133,14 @@ pub struct App {
     active_profile: i64,
     /// "Hide all notes" is on.
     hidden: bool,
+    #[cfg(not(target_os = "linux"))]
     hotkeys: Option<GlobalHotKeyManager>,
+    /// Global shortcuts go through the desktop's portal.
+    #[cfg(target_os = "linux")]
+    portal: bool,
+    /// The window that was given focus last, until the pointer event that follows.
+    #[cfg(target_os = "linux")]
+    just_focused: Option<WindowId>,
     tray: Option<Tray>,
     /// Recent closes requested by the system (taskbar, Alt+F4).
     system_closes: Vec<(Instant, WindowId)>,
@@ -130,6 +148,7 @@ pub struct App {
     toast: Option<Toast>,
     /// The tray's hidden-notes list may be out of date.
     tray_stale: bool,
+    #[cfg(not(target_os = "linux"))]
     bindings: Vec<(HotKey, GlobalAction)>,
     /// Paint timings, when `STICKIT_TRACE=<file>` is set.
     trace: Option<std::fs::File>,
@@ -180,11 +199,17 @@ impl App {
             profiles: Vec::new(),
             active_profile,
             hidden: false,
+            #[cfg(not(target_os = "linux"))]
             hotkeys: None,
+            #[cfg(target_os = "linux")]
+            portal: true,
+            #[cfg(target_os = "linux")]
+            just_focused: None,
             tray: None,
             system_closes: Vec::new(),
             toast: None,
             tray_stale: true,
+            #[cfg(not(target_os = "linux"))]
             bindings: Vec::new(),
             trace: std::env::var_os("STICKIT_TRACE").and_then(|p| std::fs::File::create(p).ok()),
             next_frame: Instant::now(),
@@ -420,6 +445,8 @@ impl App {
             view: 0,
         };
         rec.id = self.store.insert(&rec).map_err(|e| eprintln!("stickit: insert failed: {e}")).ok()?;
+        #[cfg(target_os = "linux")]
+        crate::linux::focus_next(focus);
         let id = self.open(el, &rec)?;
         self.dock_stale = true;
         self.tray_stale = true;
@@ -427,7 +454,7 @@ impl App {
         if let Some(n) = self.notes.get_mut(&id) {
             n.dirty = true; // persist the OS-chosen position
             if focus {
-                n.window.focus_window();
+                crate::input::focus(&n.window);
             }
         }
         Some(id)
@@ -933,6 +960,7 @@ impl App {
                 let (title, _) = n.summary();
                 let title = if title.is_empty() { "Untitled".to_string() } else { title };
                 // "&" marks a mnemonic in Windows menus.
+                #[cfg(not(target_os = "linux"))]
                 let title = title.replace('&', "&&");
                 (n.id, if n.icon.is_empty() { title } else { format!("{}  {title}", n.icon) })
             })
@@ -993,20 +1021,31 @@ impl App {
     // ---- global hotkeys ---------------------------------------------------------------------
 
     fn register_hotkeys(&mut self) {
-        let Some(manager) = self.hotkeys.as_ref() else { return };
-        for (hk, _) in self.bindings.drain(..) {
-            let _ = manager.unregister(hk);
+        #[cfg(not(target_os = "linux"))]
+        if let Some(manager) = self.hotkeys.as_ref() {
+            for (hk, _) in self.bindings.drain(..) {
+                let _ = manager.unregister(hk);
+            }
         }
+        let mut bindings = Vec::new();
         for (action, binding) in &self.shared.config.global {
             if binding.trim().is_empty() {
                 continue;
             }
             match binding.parse::<HotKey>() {
-                Ok(hk) => match manager.register(hk) {
-                    Ok(()) => self.bindings.push((hk, *action)),
-                    Err(e) => eprintln!("stickit: {} ({binding}) unavailable: {e}", action.key()),
-                },
+                Ok(hk) => bindings.push((hk, *action)),
                 Err(e) => eprintln!("stickit: bad shortcut for {}: {e}", action.key()),
+            }
+        }
+        #[cfg(target_os = "linux")]
+        crate::linux::bind_shortcuts(bindings, self.portal);
+        #[cfg(not(target_os = "linux"))]
+        if let Some(manager) = self.hotkeys.as_ref() {
+            for (hk, action) in bindings {
+                match manager.register(hk) {
+                    Ok(()) => self.bindings.push((hk, action)),
+                    Err(e) => eprintln!("stickit: {} ({hk}) unavailable: {e}", action.key()),
+                }
             }
         }
     }
@@ -1092,7 +1131,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.reload_model();
-        self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("stickit: no global hotkeys: {e}")).ok();
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("stickit: no global hotkeys: {e}")).ok();
+        }
         self.register_hotkeys();
         if self.bench.is_none() {
             self.sync_tray();
@@ -1133,13 +1175,34 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
+            #[cfg(target_os = "linux")]
+            UserEvent::Global(action) => self.run_global(el, action),
+            #[cfg(target_os = "linux")]
+            UserEvent::NoPortalShortcuts => {
+                self.portal = false;
+                self.register_hotkeys();
+            }
+            #[cfg(target_os = "linux")]
+            UserEvent::SystemTheme(dark) => {
+                crate::theme::set_system_dark(dark);
+                for note in self.notes.values_mut() {
+                    note.refresh_theme();
+                }
+                if let Some(dock) = self.dock.as_mut() {
+                    dock.refresh_theme();
+                }
+                if let Some(toast) = self.toast.as_mut() {
+                    toast.refresh_theme();
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             UserEvent::Hotkey(id) => {
                 if let Some(&(_, action)) = self.bindings.iter().find(|(hk, _)| hk.id() == id) {
                     self.run_global(el, action);
                 }
             }
             UserEvent::Menu(id) => {
-                if let Some(cmd) = Tray::command(&id) {
+                if let Some(cmd) = crate::tray::command(&id) {
                     self.run_tray(el, cmd);
                 }
             }
@@ -1170,6 +1233,23 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // A window that gains focus is also told where the pointer is, even when that is nowhere
+        // near it. Taking that for hovering would keep the controls (or a toast) up.
+        #[cfg(target_os = "linux")]
+        match &event {
+            WindowEvent::Focused(on) => self.just_focused = on.then_some(id),
+            WindowEvent::CursorMoved { position, .. } if self.just_focused.take() == Some(id) => {
+                let windows = self.notes.get(&id).map(|n| &n.window).into_iter();
+                let windows = windows.chain(self.dock.as_ref().map(|d| &d.window));
+                let size = windows.chain(self.toast.as_ref().map(|t| &t.window)).find(|w| w.id() == id);
+                let size = size.map(|w| w.inner_size()).unwrap_or_default();
+                let (x, y) = (position.x, position.y);
+                if x < 0.0 || y < 0.0 || x >= size.width as f64 || y >= size.height as f64 {
+                    return;
+                }
+            }
+            _ => {}
+        }
         if let Some(dock) = self.dock.as_mut().filter(|d| d.window.id() == id) {
             if let Some(cmd) = dock.handle(&event) {
                 self.run_dock(el, cmd);

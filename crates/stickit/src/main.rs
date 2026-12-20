@@ -16,6 +16,8 @@ mod icons;
 mod image;
 mod input;
 mod instance;
+#[cfg(target_os = "linux")]
+mod linux;
 mod markdown;
 mod mcp;
 mod motion;
@@ -30,12 +32,9 @@ mod theme;
 mod toast;
 mod tray;
 
-use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use tray_icon::menu::MenuEvent;
-use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-use winit::event_loop::EventLoop;
+use std::sync::Mutex;
+use winit::event_loop::{EventLoop, EventLoopProxy};
 
 /// Reports a startup failure (a message box on Windows) and exits.
 fn cannot_start(why: &str) -> ! {
@@ -50,6 +49,36 @@ fn cannot_start(why: &str) -> ! {
         };
     }
     std::process::exit(1);
+}
+
+fn send(proxy: &Mutex<EventLoopProxy<app::UserEvent>>, e: app::UserEvent) {
+    if let Ok(p) = proxy.lock() {
+        let _ = p.send_event(e);
+    }
+}
+
+/// Forwards hotkeys, tray clicks and tray menu picks into the event loop.
+#[cfg(not(target_os = "linux"))]
+fn forward_events(event_loop: &EventLoop<app::UserEvent>) {
+    use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
+    use tray_icon::menu::MenuEvent;
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+    let proxy = Mutex::new(event_loop.create_proxy());
+    GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+        if e.state == HotKeyState::Pressed {
+            send(&proxy, app::UserEvent::Hotkey(e.id));
+        }
+    }));
+    let proxy = Mutex::new(event_loop.create_proxy());
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+        send(&proxy, app::UserEvent::Menu(e.id.0))
+    })));
+    let proxy = Mutex::new(event_loop.create_proxy());
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            send(&proxy, app::UserEvent::TrayClick);
+        }
+    }));
 }
 
 /// Appends every panic (message and source location) to `path`, besides the usual stderr report.
@@ -75,6 +104,8 @@ fn main() {
     let mut config_path: Option<PathBuf> = None;
     let mut shots: Option<PathBuf> = None;
     let mut mcp = false;
+    #[cfg(target_os = "linux")]
+    let mut action = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             // Serve the notes to an AI agent over MCP (stdin/stdout), instead of running the app.
@@ -86,6 +117,12 @@ fn main() {
             "--config" => config_path = args.next().map(PathBuf::from),
             // Render the README's pictures into a folder (demo notes, light and dark), then quit.
             "--shots" => shots = args.next().map(PathBuf::from),
+            // `stickit new_note`: a global shortcut's action, for desktops whose own settings are
+            // the place to bind keys. Runs in the copy that is already open.
+            #[cfg(target_os = "linux")]
+            other if config::GlobalAction::ALL.iter().any(|a| a.key() == other) => {
+                action = config::GlobalAction::ALL.iter().copied().find(|a| a.key() == other);
+            }
             other => eprintln!("stickit: ignoring unknown argument {other}"),
         }
     }
@@ -97,12 +134,30 @@ fn main() {
     // A crash leaves its message in the data folder: a bundled app has no terminal to show it.
     log_panics(data_dir.join("stickit.log"));
     let db_path = db_path.unwrap_or_else(|| data_dir.join("stickit.db"));
-    let instance_key = std::path::absolute(&db_path).unwrap_or_else(|_| db_path.clone());
+    if bench.is_none() {
+        if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                cannot_start(&format!("Stick-itt can't create {}: {e}", parent.display()));
+            }
+        }
+    }
+    // Both the GUI and MCP must address the same socket, including through path aliases.
+    let instance_key = std::fs::canonicalize(&db_path).unwrap_or_else(|_| {
+        db_path
+            .parent()
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .and_then(|p| db_path.file_name().map(|name| p.join(name)))
+            .unwrap_or_else(|| std::path::absolute(&db_path).unwrap_or_else(|_| db_path.clone()))
+    });
     if mcp {
         // The settings are read, never rewritten, from here.
         let ini = config_path.unwrap_or_else(|| data_dir.join("stickit.ini"));
         let config = config::Config::parse(&std::fs::read_to_string(ini).unwrap_or_default());
         std::process::exit(mcp::serve(&db_path, &instance_key, &config));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(action) = action {
+        instance::request(action);
     }
     // One copy per database; launching again just brings up the running one.
     let instance = if bench.is_some() {
@@ -122,34 +177,26 @@ fn main() {
         if bench.is_some() { config_path } else { Some(config_path.unwrap_or_else(|| data_dir.join("stickit.ini"))) };
     let config = config::Config::load(config_path);
 
-    let event_loop = EventLoop::<app::UserEvent>::with_user_event().build().expect("event loop");
-    // Hotkeys, tray clicks, tray menu picks and relaunches arrive outside the window system;
-    // forward them into the event loop.
-    let send = |proxy: &Mutex<winit::event_loop::EventLoopProxy<app::UserEvent>>, e| {
-        if let Ok(p) = proxy.lock() {
-            let _ = p.send_event(e);
+    let mut builder = EventLoop::<app::UserEvent>::with_user_event();
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        // XWayland on Wayland desktops: see linux.rs.
+        builder.with_x11();
+        if linux::x11().is_none() {
+            cannot_start("Stick-itt needs an X11 display. On Wayland, install XWayland and turn it on.");
         }
-    };
+    }
+    let event_loop = builder.build().expect("event loop");
+    // Hotkeys, the tray, display changes and relaunches arrive outside the window system.
+    #[cfg(not(target_os = "linux"))]
+    forward_events(&event_loop);
     // Images finish decoding on worker threads; wake the loop to lay them out.
     let proxy = Mutex::new(event_loop.create_proxy());
     image::set_wake(move || send(&proxy, app::UserEvent::Images));
     // Audio fetches and playback changes happen off-thread; wake the loop to repaint.
     let proxy = Mutex::new(event_loop.create_proxy());
     audio::set_wake(move || send(&proxy, app::UserEvent::Audio));
-    let proxy = Mutex::new(event_loop.create_proxy());
-    GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-        if e.state == HotKeyState::Pressed {
-            send(&proxy, app::UserEvent::Hotkey(e.id));
-        }
-    }));
-    let proxy = Mutex::new(event_loop.create_proxy());
-    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| send(&proxy, app::UserEvent::Menu(e.id.0)))));
-    let proxy = Mutex::new(event_loop.create_proxy());
-    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-            send(&proxy, app::UserEvent::TrayClick);
-        }
-    }));
     let proxy = Mutex::new(event_loop.create_proxy());
     displays::on_change(move || send(&proxy, app::UserEvent::DisplaysChanged));
     if let Some(instance) = instance {
@@ -159,10 +206,25 @@ fn main() {
             .listen(move || send(&proxy, app::UserEvent::Relaunched), move || send(&agent, app::UserEvent::AgentEdits));
     }
     let bench = bench.map(|notes| app::Bench { notes, big });
+    #[cfg(target_os = "linux")]
+    {
+        let proxy = Mutex::new(event_loop.create_proxy());
+        instance::on_action(move |action| send(&proxy, app::UserEvent::Global(action)));
+        if bench.is_none() {
+            linux::start(event_loop.create_proxy());
+        }
+        if let Some(action) = action {
+            let _ = event_loop.create_proxy().send_event(app::UserEvent::Global(action));
+        }
+    }
     // Keep only the newest `history` versions of each note (the setting may have been lowered).
     let _ = store.prune_history(config.general.history);
     let mut app = app::App::new(store, bench, shots.map(app::Shots::new), config);
-    if let Err(e) = event_loop.run_app(&mut app) {
+    let ran = event_loop.run_app(&mut app);
+    #[cfg(target_os = "linux")]
+    linux::stop();
+    if let Err(e) = ran {
         eprintln!("stickit: {e}");
+        std::process::exit(1);
     }
 }

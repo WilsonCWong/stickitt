@@ -100,7 +100,11 @@ impl Toast {
             use winit::platform::windows::WindowAttributesExtWindows;
             attrs.with_skip_taskbar(true)
         };
+        #[cfg(target_os = "linux")]
+        let attrs = crate::linux::attributes(attrs, "toast");
         let window = Rc::new(el.create_window(attrs)?);
+        #[cfg(target_os = "linux")]
+        crate::linux::created(&window, "toast", true);
         let surface = Surface::new(ctx, &window, true)?;
         let dark = crate::theme::is_dark(window.theme());
         let mut shown = Motion::new(0.0, Feel::Snappy);
@@ -120,6 +124,9 @@ impl Toast {
             scale,
             needs_paint: true,
         };
+        #[cfg(target_os = "linux")]
+        crate::linux::set_visible(&toast.window, true, 1);
+        #[cfg(not(target_os = "linux"))]
         toast.window.set_visible(true);
         Ok(toast)
     }
