@@ -287,7 +287,7 @@ fn decode_svg(bytes: &[u8]) -> Result<Pixmap, String> {
     resvg::render(&tree, Transform::from_scale(factor, factor), &mut pixmap.as_mut());
     // resvg writes R,G,B,A premultiplied; the note's buffers are B,G,R,A.
     let data = pixmap.data_mut();
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     Ok(pixmap)
