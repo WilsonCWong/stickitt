@@ -367,6 +367,12 @@ pub struct GeneralSettings {
     pub undo_seconds: f32,
     /// Light or dark mode, or following the system.
     pub theme: crate::theme::Appearance,
+    /// Earlier versions kept per note (0 keeps none).
+    pub history: usize,
+    /// Notes and the dock don't appear in screen shares, recordings or screenshots.
+    pub hide_from_capture: bool,
+    /// Where exported notes go; empty means Documents/Stick-itt.
+    pub export_folder: String,
 }
 
 impl Default for GeneralSettings {
@@ -380,8 +386,18 @@ impl Default for GeneralSettings {
             trash_days: 30.0,
             undo_seconds: 6.0,
             theme: crate::theme::Appearance::Auto,
+            history: 5,
+            hide_from_capture: false,
+            export_folder: String::new(),
         }
     }
+}
+
+/// What AI agents may do through `stickit mcp`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct McpSettings {
+    /// Agents can read notes but not change them.
+    pub read_only: bool,
 }
 
 /// How notes and the dock relate to virtual desktops (Windows) and Spaces (macOS).
@@ -485,6 +501,7 @@ pub struct Config {
     pub audio: AudioSettings,
     pub dock: DockStyle,
     pub desktops: DesktopSettings,
+    pub mcp: McpSettings,
     /// Global hotkeys as written (parsed by the hotkey manager); empty = disabled.
     pub global: Vec<(GlobalAction, String)>,
     /// In-note shortcuts as written, and compiled.
@@ -526,6 +543,7 @@ const SECTIONS: &[(&str, &str)] = &[
         "The reminder menu (clock button or Ctrl+R in a note). You can also type @3pm, @fri 9am, @daily 8am in a note.",
     ),
     ("desktops", "Virtual desktops (Windows) and Spaces (macOS)."),
+    ("mcp", "AI agents: what they may do with your notes through `stickit mcp` (see the README)."),
 ];
 
 fn num(value: &str, lo: f32, hi: f32) -> Option<f32> {
@@ -950,6 +968,41 @@ const SETTINGS: &[Setting] = &[
         general.undo_seconds,
         "how long the undo toast stays"
     ),
+    Setting {
+        section: "mcp",
+        key: "read_only",
+        doc: "agents can read notes but not change them",
+        get: |c| c.mcp.read_only.to_string(),
+        set: |c, v| c.mcp.read_only = flag(v).unwrap_or(c.mcp.read_only),
+    },
+    Setting {
+        section: "general",
+        key: "history",
+        doc: "earlier versions kept per note, 0 - 20, in its ... menu > History; older ones are dropped (0 = off)",
+        get: |c| c.general.history.to_string(),
+        set: |c, v| {
+            if let Some(n) = num(v, 0.0, 20.0) {
+                c.general.history = n as usize;
+            }
+        },
+    },
+    Setting {
+        section: "general",
+        key: "hide_from_screen_share",
+        doc: "keep notes and the dock out of screen shares, recordings and screenshots",
+        get: |c| c.general.hide_from_capture.to_string(),
+        set: |c, v| c.general.hide_from_capture = flag(v).unwrap_or(c.general.hide_from_capture),
+    },
+    Setting {
+        section: "general",
+        key: "export_folder",
+        doc: "where exported notes go: a folder, or default (Documents/Stick-itt)",
+        get: |c| if c.general.export_folder.is_empty() { "default".into() } else { c.general.export_folder.clone() },
+        set: |c, v| {
+            let v = v.trim();
+            c.general.export_folder = if v.eq_ignore_ascii_case("default") { String::new() } else { v.to_string() };
+        },
+    },
     // [reminders]
     Setting {
         section: "reminders",
@@ -1050,6 +1103,7 @@ impl Config {
             audio: AudioSettings::default(),
             dock: DockStyle::default(),
             desktops: DesktopSettings::default(),
+            mcp: McpSettings::default(),
             global: GlobalAction::ALL.iter().map(|a| (*a, a.default_binding().to_string())).collect(),
             note_bindings: NoteAction::ALL.iter().map(|a| (*a, a.default_binding().to_string())).collect(),
             note: Vec::new(),
@@ -1127,6 +1181,8 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Config {
+        // Some editors (older Notepad among them) start a UTF-8 file with a byte-order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut cfg = Config::defaults();
         let mut section = String::new();
         for line in text.lines() {
@@ -1253,6 +1309,21 @@ mod tests {
         assert_eq!(cfg.reminders, ReminderSettings::default());
         assert_eq!(cfg.note.len(), NoteAction::ALL.len());
         assert_eq!(cfg.global.len(), GlobalAction::ALL.len());
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_ignored() {
+        let cfg = Config::parse("\u{feff}[general]\nhide_from_screen_share = true\nhistory = 3\n");
+        assert!(cfg.general.hide_from_capture);
+        assert_eq!(cfg.general.history, 3);
+    }
+
+    #[test]
+    fn export_folder_reads_back() {
+        let cfg = Config::parse("[general]\nexport_folder = D:\\Notes backup\n");
+        assert_eq!(cfg.general.export_folder, r"D:\Notes backup");
+        assert_eq!(Config::parse(&cfg.render()).general.export_folder, r"D:\Notes backup");
+        assert_eq!(Config::parse("[general]\nexport_folder = default\n").general.export_folder, "");
     }
 
     #[test]

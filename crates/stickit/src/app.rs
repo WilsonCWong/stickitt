@@ -94,6 +94,8 @@ pub enum UserEvent {
     Images,
     /// An audio fetch finished, or playback started, paused or ended.
     Audio,
+    /// `stickit mcp` queued edits from an AI agent.
+    AgentEdits,
 }
 
 pub struct App {
@@ -134,6 +136,8 @@ pub struct App {
     trim_at: Option<Instant>,
     /// Notes were added, removed or changed since the dock's list was built.
     dock_stale: bool,
+    /// `shared.titles` needs rebuilding (a note was saved, added or closed).
+    titles_stale: bool,
     /// Watching stickit.ini for saves until then; next check at the second instant.
     config_watch: Option<(Instant, Instant)>,
     /// `--shots`: rendering the README's pictures.
@@ -154,6 +158,7 @@ impl App {
                 config,
                 lists: Vec::new(),
                 icon: app_icon(),
+                titles: Vec::new(),
             },
             store,
             notes: HashMap::new(),
@@ -180,6 +185,7 @@ impl App {
             last_trim: Instant::now(),
             trim_at: None,
             dock_stale: true,
+            titles_stale: true,
             config_watch: None,
             shots,
         };
@@ -409,6 +415,7 @@ impl App {
         let id = self.open(el, &rec)?;
         self.dock_stale = true;
         self.tray_stale = true;
+        self.titles_stale = true;
         if let Some(n) = self.notes.get_mut(&id) {
             n.dirty = true; // persist the OS-chosen position
             if focus {
@@ -416,6 +423,66 @@ impl App {
             }
         }
         Some(id)
+    }
+
+    /// Applies the edits `stickit mcp` queued: an open note changes in place, as if typed (its
+    /// earlier text kept in its history), so its caret and Undo work as usual.
+    fn run_agent_edits(&mut self, el: &ActiveEventLoop) {
+        for edit in self.store.pending_edits().unwrap_or_default() {
+            if !self.store.claim_edit(edit.id, "app").unwrap_or(false) {
+                continue;
+            }
+            let outcome = self.agent_edit(el, &edit);
+            // Saved before answering, so the agent reads back what it wrote.
+            self.flush();
+            let (ok, text) = match &outcome {
+                Ok(s) => (true, s.as_str()),
+                Err(e) => (false, e.as_str()),
+            };
+            let _ = self.store.finish_edit(edit.id, ok, text);
+        }
+    }
+
+    fn agent_edit(&mut self, el: &ActiveEventLoop, edit: &crate::store::AgentEdit) -> Result<String, String> {
+        if edit.op == "create" {
+            let color = self.next_color();
+            let id = self.create(el, &edit.a, color, None, false).ok_or("Could not create the note.")?;
+            return self.notes.get(&id).map(|n| n.id.to_string()).ok_or_else(|| "Could not create the note.".into());
+        }
+        let Some(id) = self.notes.iter().find(|(_, n)| n.id == edit.note && !n.closing).map(|(id, _)| *id) else {
+            return Err(format!("There is no note {} (or it is in the trash).", edit.note));
+        };
+        if edit.op == "trash" {
+            self.run(el, id, Cmd::Delete);
+            return Ok("ok".into());
+        }
+        let body = self.notes.get(&id).map(|n| n.text().to_string()).unwrap_or_default();
+        let text = crate::agent::apply(&body, &edit.op, &edit.a, &edit.b)?;
+        self.flush();
+        let _ = self.store.keep_version(edit.note, self.shared.config.general.history);
+        if let Some(n) = self.notes.get_mut(&id) {
+            n.apply_text(&text, &mut self.shared);
+        }
+        self.dock_stale = true;
+        Ok("ok".into())
+    }
+
+    /// Follows a `[[note link]]`: brings the note with that title here, or starts one.
+    fn open_link(&mut self, el: &ActiveEventLoop, title: &str) {
+        let want = title.trim().to_lowercase();
+        let found = self
+            .notes
+            .iter()
+            .filter(|(_, n)| !n.closing)
+            .find(|(_, n)| n.title().trim().to_lowercase() == want)
+            .map(|(id, _)| *id);
+        match found {
+            Some(id) => self.run_dock(el, DockCmd::Focus(id)),
+            None => {
+                let color = self.next_color();
+                self.create(el, &format!("# {}\n", title.trim()), color, None, true);
+            }
+        }
     }
 
     fn flush(&mut self) {
@@ -436,15 +503,47 @@ impl App {
             })
             .collect();
         if !recs.is_empty() {
-            if let Err(e) = self.store.save_all(&recs) {
+            if let Err(e) = self.store.save_all(&recs, self.shared.config.general.history) {
                 eprintln!("stickit: save failed: {e}");
             }
+            self.titles_stale = true;
         }
         self.save_at = None;
     }
 
     fn run(&mut self, el: &ActiveEventLoop, from: WindowId, cmd: Cmd) {
         match cmd {
+            Cmd::History => {
+                self.flush();
+                let Some(n) = self.notes.get_mut(&from) else { return };
+                let versions = self.store.history(n.id).unwrap_or_default();
+                n.show_history(versions.into_iter().map(|v| (v.id, v.saved_at, v.body)).collect());
+            }
+            Cmd::DeleteVersion(id) => {
+                let _ = self.store.delete_version(id);
+                let Some(n) = self.notes.get_mut(&from) else { return };
+                let versions = self.store.history(n.id).unwrap_or_default();
+                n.show_history(versions.into_iter().map(|v| (v.id, v.saved_at, v.body)).collect());
+            }
+            Cmd::Restore(body) => {
+                self.flush();
+                let history = self.shared.config.general.history;
+                let Some(n) = self.notes.get_mut(&from) else { return };
+                // What is replaced becomes a version too, so going back is undoable later.
+                let _ = self.store.keep_version(n.id, history);
+                n.restore(&body, &mut self.shared);
+            }
+            Cmd::Export => {
+                self.flush();
+                let Some(n) = self.notes.get(&from) else { return };
+                let dir = crate::export::folder(&self.shared.config.general.export_folder);
+                let title = n.title();
+                match crate::export::write_note(&dir, &title, n.text()) {
+                    Ok(path) => crate::export::reveal(&path),
+                    Err(e) => eprintln!("stickit: export failed: {e}"),
+                }
+            }
+            Cmd::OpenNote(title) => self.open_link(el, &title),
             Cmd::MoveToDesktop(desktop) => {
                 if let Some(n) = self.notes.get_mut(&from) {
                     if self.desktops.move_to(&n.window, &desktop) {
@@ -565,11 +664,18 @@ impl App {
                 toast.needs_paint = true;
             }
         }
+        // A lower `history` drops the oldest versions now, not on each note's next edit.
+        let _ = self.store.prune_history(self.shared.config.general.history);
         let notes = self.shared.config.notes.clone();
         let taskbar = self.shared.config.per_desktop_notes();
+        let hide = self.shared.config.general.hide_from_capture;
+        if let Some(dock) = self.dock.as_ref() {
+            crate::capture::hide(&dock.window, hide);
+        }
         for n in self.notes.values_mut() {
             n.set_style(&notes);
             n.set_taskbar(taskbar);
+            crate::capture::hide(&n.window, hide);
             n.refresh_theme();
             if font_changed {
                 n.refresh_font();
@@ -634,6 +740,18 @@ impl App {
             }
             DockCmd::OpenSettings => self.open_settings(),
             DockCmd::Restore(id) => self.restore(el, &[id]),
+            DockCmd::ExportAll => {
+                self.flush();
+                let mut notes: Vec<&Note> = self.notes.values().filter(|n| !n.closing).collect();
+                notes.sort_by_key(|n| n.id);
+                let notes: Vec<(String, String)> =
+                    notes.into_iter().map(|n| (n.title(), n.text().to_string())).collect();
+                let dir = crate::export::folder(&self.shared.config.general.export_folder);
+                match crate::export::write_all(&dir, &notes) {
+                    Ok(folder) => crate::export::reveal(&folder),
+                    Err(e) => eprintln!("stickit: export failed: {e}"),
+                }
+            }
             DockCmd::Purge(id) => {
                 let _ = self.store.purge(id);
                 self.dock_stale = true;
@@ -962,6 +1080,9 @@ impl ApplicationHandler<UserEvent> for App {
             self.dock = Dock::open(el, ctx, self.dock_style(), view, monitor)
                 .map_err(|e| eprintln!("stickit: no dock: {e}"))
                 .ok();
+            if let Some(dock) = self.dock.as_ref() {
+                crate::capture::hide(&dock.window, self.shared.config.general.hide_from_capture);
+            }
         }
         self.reload_model();
         self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("stickit: no global hotkeys: {e}")).ok();
@@ -1019,6 +1140,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.show_notes();
                 self.open_dock();
             }
+            UserEvent::AgentEdits => self.run_agent_edits(el),
             UserEvent::Relaunched => {
                 self.show_notes();
                 self.open_dock();
@@ -1089,6 +1211,7 @@ impl ApplicationHandler<UserEvent> for App {
         let closed: Vec<WindowId> = self.notes.iter().filter(|(_, n)| n.closed()).map(|(id, _)| *id).collect();
         for id in closed {
             self.dock_stale = true;
+            self.titles_stale = true;
             self.tray_stale = true;
             self.notes.remove(&id);
             if self.peeked == Some(id) {
@@ -1096,6 +1219,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
 
+        if std::mem::take(&mut self.titles_stale) {
+            self.shared.titles = self.notes.values().filter(|n| !n.closing).map(|n| (n.id, n.title())).collect();
+        }
         if (self.dock_stale || dirty) && self.dock.as_ref().is_some_and(|d| d.is_open()) {
             self.dock_stale = false;
             let items = self.dock_items();
@@ -1243,6 +1369,7 @@ fn font_system(font_family: &str) -> FontSystem {
     if let Some(f) = mono.iter().find(|f| has(db, f)) {
         db.set_monospace_family(*f);
     }
+    crate::icons::load(&mut fonts);
     set_sans_family(&mut fonts, font_family);
     fonts
 }
