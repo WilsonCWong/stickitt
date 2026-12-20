@@ -475,6 +475,31 @@ impl Store {
         tx.commit()
     }
 
+    /// Replaces a note's tabs and active tab (for `stickit mcp` while the app isn't running),
+    /// keeping the mirrored body in step with the active tab.
+    pub fn set_tabs(&self, id: i64, tabs: &[TabRecord], active_tab: usize) -> rusqlite::Result<()> {
+        if tabs.is_empty() {
+            return Ok(());
+        }
+        let active = active_tab.min(tabs.len() - 1);
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE notes SET body=?2, active_tab=?3, updated_at=unixepoch() WHERE id=?1",
+            params![id, &tabs[active].body, active as i64],
+        )?;
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO tabs (note_id, position, body, title) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(note_id, position) DO UPDATE SET body=excluded.body, title=excluded.title",
+            )?;
+            for (position, tab) in tabs.iter().enumerate() {
+                upsert.execute(params![id, position as i64, tab.body, tab.title])?;
+            }
+        }
+        tx.execute("DELETE FROM tabs WHERE note_id=?1 AND position>=?2", params![id, tabs.len() as i64])?;
+        tx.commit()
+    }
+
     // ---- agent edits ------------------------------------------------------------------------
 
     /// Queues an edit from `stickit mcp` for the running app; returns its id.
@@ -911,6 +936,24 @@ mod tests {
         store.save_all([&rec], 20).unwrap();
         let loaded = store.load().unwrap();
         assert_eq!(loaded[0].tabs, vec!["a".into()]);
+        assert_eq!(loaded[0].active_tab, 0);
+    }
+
+    #[test]
+    fn set_tabs_rewrites_the_tabs_and_active_body() {
+        let store = Store::in_memory().unwrap();
+        let mut rec = note();
+        rec.id = store.insert(&rec).unwrap();
+        let tabs = vec!["first".into(), TabRecord { body: "second".into(), title: Some("Second title".into()) }];
+        store.set_tabs(rec.id, &tabs, 1).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded[0].tabs, tabs);
+        assert_eq!(loaded[0].active_tab, 1);
+        assert_eq!(loaded[0].body(), "second");
+        // Shrinking removes the trailing rows.
+        store.set_tabs(rec.id, &tabs[..1], 0).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded[0].tabs, vec!["first".into()]);
         assert_eq!(loaded[0].active_tab, 0);
     }
 

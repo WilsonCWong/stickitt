@@ -65,6 +65,8 @@ pub struct DockItem {
     pub tint: u16,
     pub icon: String,
     pub reminder: bool,
+    /// Tabs in the note; shown as a badge at the end of the card when more than one.
+    pub tab_count: usize,
     pub list: i64,
     /// On the virtual desktop the user is looking at.
     pub here: bool,
@@ -1865,14 +1867,28 @@ impl Dock {
                             labels.push((glyph.0, glyph.1.text((255.0 * a) as u8), at, body_clip));
 
                             let text_x = x + 6.0 * s + base + 10.0 * s;
+                            let mut tail = x + cw - 12.0 * s;
+                            if item.reminder {
+                                tail -= 12.0 * s;
+                            }
+                            if item.tab_count > 1 {
+                                let count = small_label(fonts, &item.tab_count.to_string(), 10.0 * s, Weight::SEMIBOLD);
+                                let bw = (label_width(&count) + 10.0 * s).max(18.0 * s);
+                                let bh = 15.0 * s;
+                                let bx = tail - bw;
+                                let by = y + (ch - bh) / 2.0;
+                                shapes.push((Shape::Tag, (bx, by, bw, bh), a));
+                                let at = (bx + (bw - label_width(&count)) / 2.0, by + (bh - line_h(&count)) / 2.0);
+                                labels.push((count, pal.secondary.text((235.0 * a) as u8), at, body_clip));
+                                tail = bx - 6.0 * s;
+                            }
                             let tag = item.hidden.then(|| small_label(fonts, "hidden", 10.5 * s, Weight::MEDIUM));
                             let tag_w = tag.as_ref().map_or(0.0, |t| label_width(t) + 10.0 * s);
-                            let text_w =
-                                x + cw - 12.0 * s - text_x - tag_w - if item.reminder { 12.0 * s } else { 0.0 };
                             if let Some(t) = tag {
-                                let at = (x + cw - 12.0 * s - label_width(&t), y + (ch - line_h(&t)) / 2.0);
+                                let at = (tail - label_width(&t), y + (ch - line_h(&t)) / 2.0);
                                 labels.push((t, pal.secondary.text((200.0 * a) as u8), at, body_clip));
                             }
+                            let text_w = (tail - tag_w - text_x).max(0.0);
                             let dim = if item.hidden {
                                 0.5
                             } else if item.here {
@@ -2367,6 +2383,7 @@ enum Shape {
     Delete(bool),
     Field,
     Caret,
+    Tag,
     PlusTile,
 }
 
@@ -2450,6 +2467,11 @@ impl Shape {
                 }
             }
             Shape::Caret => gfx::fill_rect(pm, x, y, w, h, pal.text, a(230)),
+            Shape::Tag => {
+                if let Some(p) = gfx::rounded_rect(x, y, w, h, h / 2.0) {
+                    gfx::fill_path(pm, &p, pal.text, a(pal.soft.saturating_add(18)));
+                }
+            }
             Shape::PlusTile => {
                 if let Some(p) = gfx::squircle(x, y, w, h, w * 0.26) {
                     gfx::fill_path(pm, &p, pal.text, a(pal.soft + 6));

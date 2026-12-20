@@ -393,6 +393,41 @@ impl DerefMut for Tabs {
     }
 }
 
+/// Changes `doc`'s text to `new` as one edit (Ctrl+Z undoes it), touching only the part that
+/// differs, so the caret and selection stay put when the change is elsewhere. Returns false when
+/// the text is already `new`.
+fn set_doc_text(doc: &mut Doc, new: &str) -> bool {
+    let old = &doc.text;
+    if old == new {
+        return false;
+    }
+    let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let room = (old.len() - start).min(new.len() - start);
+    let mut tail = old.bytes().rev().zip(new.bytes().rev()).take(room).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
+        tail -= 1;
+    }
+    let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+    let insert = new[start..new_end].to_string();
+    let (cursor, anchor) = (doc.cursor, doc.anchor);
+    doc.replace(start..old_end, &insert, EditKind::Other);
+    let map = |p: usize| {
+        if p >= old_end {
+            p - old_end + new_end
+        } else if p > start {
+            new_end
+        } else {
+            p
+        }
+    };
+    doc.cursor = map(cursor).min(doc.text.len());
+    doc.anchor = anchor.map(|a| map(a).min(doc.text.len()));
+    true
+}
+
 /// A Markdown table shown as a grid. `decorate` finds it; `style_tables` sizes its columns
 /// (or leaves it as plain text while the caret is in it or it is too wide for the note).
 #[derive(Clone, Debug, Default)]
@@ -534,8 +569,8 @@ enum PopHit {
     NoteLink(usize),
 }
 
-/// A link under the pointer: its doc range, what Ctrl+click does with it, and since when it has
-/// been pointed at (the hint shows after `HINT_DELAY`).
+/// A link under the pointer: its doc range, its hint label, and since when it has been pointed
+/// at (the hint shows after `HINT_DELAY`).
 struct LinkHint {
     range: std::ops::Range<usize>,
     label: String,
@@ -716,7 +751,7 @@ pub struct Note {
     last_input: Instant,
     mods: ModifiersState,
     pointer: (f64, f64),
-    /// The link under the pointer, for the "Ctrl+click to open" hint shown after a moment.
+    /// The link under the pointer, for the "Click to open" hint shown after a moment.
     link_hint: Option<LinkHint>,
     drag_select: bool,
     last_click: Option<(Instant, (f64, f64), u8)>,
@@ -1005,6 +1040,16 @@ impl Note {
     /// The active tab's Markdown source.
     pub fn text(&self) -> &str {
         &self.doc.text
+    }
+
+    /// How many tabs the note has.
+    pub fn tab_count(&self) -> usize {
+        self.doc.len()
+    }
+
+    /// Index of the tab the note is showing.
+    pub fn active_tab(&self) -> usize {
+        self.doc.current
     }
 
     /// The active tab's title: its custom title, or its first line.
@@ -3437,39 +3482,65 @@ impl Note {
     /// differs, so the caret and selection stay put when the change is elsewhere (an agent
     /// editing while you type).
     pub fn apply_text(&mut self, new: &str, shared: &mut Shared) {
-        let old = &self.doc.text;
-        if old == new {
-            return;
+        if set_doc_text(&mut self.doc, new) {
+            self.refresh(shared, true);
         }
-        let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
-        while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
-            start -= 1;
-        }
-        let room = (old.len() - start).min(new.len() - start);
-        let mut tail = old.bytes().rev().zip(new.bytes().rev()).take(room).take_while(|(a, b)| a == b).count();
-        while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
-            tail -= 1;
-        }
-        let (old_end, new_end) = (old.len() - tail, new.len() - tail);
-        let insert = new[start..new_end].to_string();
-        let (cursor, anchor) = (self.doc.cursor, self.doc.anchor);
-        self.doc.replace(start..old_end, &insert, EditKind::Other);
-        let map = |p: usize| {
-            if p >= old_end {
-                p - old_end + new_end
-            } else if p > start {
-                new_end
-            } else {
-                p
-            }
-        };
-        self.doc.cursor = map(cursor).min(self.doc.text.len());
-        self.doc.anchor = anchor.map(|a| map(a).min(self.doc.text.len()));
+    }
+
+    /// Adds a tab with `text` at the end and makes it active (an MCP agent's `create_tab`).
+    pub fn add_tab_from_agent(&mut self, text: &str, shared: &mut Shared) {
+        self.doc.preedit = None;
+        self.doc.docs.push(Doc::new(text.to_string()));
+        self.doc.titles.push(None);
+        self.doc.current = self.doc.docs.len() - 1;
+        self.doc.reveal = true;
+        self.tab_changed();
         self.refresh(shared, true);
     }
 
-    /// The Ctrl+click hint, once due: its pill (window px), label and the label's origin. It sits
-    /// under the link, or over it near the bottom of the note, and never outside the card.
+    /// Replaces one tab's text as one undoable edit (an MCP agent's `update_tab`).
+    pub fn update_tab_from_agent(&mut self, index: usize, text: &str, shared: &mut Shared) -> Result<(), String> {
+        let len = self.doc.len();
+        let active = index == self.doc.current;
+        let Some(doc) = self.doc.docs.get_mut(index) else {
+            return Err(format!("There is no tab {index} in note {} (it has {len} tabs).", self.id));
+        };
+        if !set_doc_text(doc, text) {
+            return Ok(());
+        }
+        if active {
+            self.refresh(shared, true);
+        } else {
+            self.dirty = true;
+            self.needs_paint = true;
+        }
+        Ok(())
+    }
+
+    /// Closes one tab (an MCP agent's `delete_tab`). The last tab is never closed.
+    pub fn delete_tab_from_agent(&mut self, index: usize) -> Result<(), String> {
+        let len = self.doc.len();
+        if len <= 1 {
+            return Err("A note must keep at least one tab; replace its text instead.".into());
+        }
+        if index >= len {
+            return Err(format!("There is no tab {index} in note {} (it has {len} tabs).", self.id));
+        }
+        self.doc.preedit = None;
+        let was_active = self.doc.close(index);
+        self.tab_hover = None;
+        self.tab_hits.clear();
+        if was_active {
+            self.tab_changed();
+        } else {
+            self.needs_paint = true;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// The link hint, once due: its pill (window px), label and the label's origin. It sits under
+    /// the link, or over it near the bottom of the note, and never outside the card.
     fn hint_layout(&self, fonts: &mut FontSystem) -> Option<(gfx::Rect, Buffer, (i32, i32))> {
         let h = self.link_hint.as_ref().filter(|h| h.shown)?;
         let s = self.scale();
@@ -5223,7 +5294,7 @@ impl Note {
             let exists = shared.titles.iter().any(|(id, t)| *id != self.id && t.trim().to_lowercase() == lower);
             (r, format!("{key}+click to {} note", if exists { "open" } else { "create" }))
         } else if let Some((r, _)) = markdown::link_span(line, col) {
-            (r, format!("{key}+click to open"))
+            (r, "Click to open".to_string())
         } else {
             return None;
         };
@@ -6712,7 +6783,7 @@ impl Note {
                     gfx::composite(data, &layer, width, height, pop_t, k, anchor, (1.0 - pop_t) * -6.0 * s);
                 }
             }
-            // The Ctrl+click hint: a small pill under the link, in the text's colour.
+            // The link hint: a small pill under the link, in the text's colour.
             if let Some(((hx, hy, hw, hh), mut label, at)) = hint {
                 if let Some(mut pm) = PixmapMut::from_bytes(data, width, height) {
                     if let Some(p) = gfx::rounded_rect(hx, hy, hw, hh, hh / 2.0) {

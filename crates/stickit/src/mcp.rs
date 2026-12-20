@@ -99,6 +99,7 @@ impl Server {
 
     fn tools(&self) -> Vec<Value> {
         let id = json!({"type": "integer", "description": "The note's id, from list_notes."});
+        let tab = json!({"type": "integer", "description": "The tab's 0-based index, from list_tabs."});
         let text = |about: &str| json!({"type": "string", "description": about});
         let mut tools = vec![
             json!({
@@ -109,8 +110,20 @@ impl Server {
             }),
             json!({
                 "name": "read_note",
-                "description": "Read a note's full Markdown text.",
+                "description": "Read a note's active tab's full Markdown text.",
                 "inputSchema": {"type": "object", "properties": {"id": id}, "required": ["id"]},
+                "annotations": {"readOnlyHint": true},
+            }),
+            json!({
+                "name": "list_tabs",
+                "description": "List a note's tabs: 0-based index and title (the custom title or first line), marking the active tab.",
+                "inputSchema": {"type": "object", "properties": {"id": id}, "required": ["id"]},
+                "annotations": {"readOnlyHint": true},
+            }),
+            json!({
+                "name": "read_tab",
+                "description": "Read one tab's full Markdown text.",
+                "inputSchema": {"type": "object", "properties": {"id": id, "tab": tab}, "required": ["id", "tab"]},
                 "annotations": {"readOnlyHint": true},
             }),
         ];
@@ -123,20 +136,37 @@ impl Server {
                 }),
                 json!({
                     "name": "append_to_note",
-                    "description": "Add text to the end of a note, on a new line.",
+                    "description": "Add text to the end of a note's active tab, on a new line.",
                     "inputSchema": {"type": "object", "properties": {"id": id, "text": text("Markdown to add.")}, "required": ["id", "text"]},
                 }),
                 json!({
                     "name": "replace_in_note",
-                    "description": "Replace one exact piece of a note's text, e.g. tick a to-do by replacing '- [ ] Milk' with '- [x] Milk'. find must occur exactly once.",
+                    "description": "Replace one exact piece of a note's active tab, e.g. tick a to-do by replacing '- [ ] Milk' with '- [x] Milk'. find must occur exactly once.",
                     "inputSchema": {"type": "object", "properties": {
                         "id": id, "find": text("The exact text to replace."), "replace": text("What to put instead.")
                     }, "required": ["id", "find", "replace"]},
                 }),
                 json!({
                     "name": "update_note",
-                    "description": "Replace a note's whole text. The earlier text stays in the note's history.",
+                    "description": "Replace a note's active tab's whole text. The earlier text stays in the note's history.",
                     "inputSchema": {"type": "object", "properties": {"id": id, "text": text("The note's new Markdown text.")}, "required": ["id", "text"]},
+                    "annotations": {"destructiveHint": true},
+                }),
+                json!({
+                    "name": "create_tab",
+                    "description": "Add a new tab to the end of a note and show it. Its first line is its title.",
+                    "inputSchema": {"type": "object", "properties": {"id": id, "text": text("The new tab's Markdown text.")}, "required": ["id", "text"]},
+                }),
+                json!({
+                    "name": "update_tab",
+                    "description": "Replace one tab's whole Markdown text. The note's other tabs are left untouched.",
+                    "inputSchema": {"type": "object", "properties": {"id": id, "tab": tab, "text": text("The tab's new Markdown text.")}, "required": ["id", "tab", "text"]},
+                    "annotations": {"destructiveHint": true},
+                }),
+                json!({
+                    "name": "delete_tab",
+                    "description": "Delete one tab from a note. A note keeps at least one tab; to clear its only tab, replace its text instead.",
+                    "inputSchema": {"type": "object", "properties": {"id": id, "tab": tab}, "required": ["id", "tab"]},
                     "annotations": {"destructiveHint": true},
                 }),
                 json!({
@@ -152,6 +182,11 @@ impl Server {
 
     fn call(&self, name: &str, args: &Value) -> Result<String, String> {
         let id = || args.get("id").and_then(Value::as_i64).ok_or("id is required (a number from list_notes).");
+        let tab = || -> Result<usize, String> {
+            let n =
+                args.get("tab").and_then(Value::as_i64).ok_or("tab is required (a 0-based index from list_tabs).")?;
+            usize::try_from(n).map_err(|_| "tab must be 0 or more.".to_string())
+        };
         let text = |key: &str| {
             args.get(key).and_then(Value::as_str).map(str::to_string).ok_or(format!("{key} is required (text)."))
         };
@@ -189,6 +224,29 @@ impl Server {
                 let n = self.store.note(id()?).map_err(db)?.ok_or("There is no such note.")?;
                 Ok(n.body().to_string())
             }
+            "list_tabs" => {
+                let n = self.store.note(id()?).map_err(db)?.ok_or("There is no such note.")?;
+                let lines: Vec<String> = n
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let title = t.title.clone().unwrap_or_else(|| crate::note::title_of(&t.body));
+                        let active = if i == n.active_tab { " (active)" } else { "" };
+                        format!("{i} · {title}{active}")
+                    })
+                    .collect();
+                Ok(lines.join("\n"))
+            }
+            "read_tab" => {
+                let n = self.store.note(id()?).map_err(db)?.ok_or("There is no such note.")?;
+                let tab = tab()?;
+                let t = n
+                    .tabs
+                    .get(tab)
+                    .ok_or_else(|| format!("There is no tab {tab} in note {} (it has {} tabs).", n.id, n.tabs.len()))?;
+                Ok(t.body.clone())
+            }
             "create_note" => self.change(0, "create", &text("text")?, "").map(|id| format!("Created note {id}.")),
             "append_to_note" => {
                 let id = id()?;
@@ -201,6 +259,22 @@ impl Server {
             "update_note" => {
                 let id = id()?;
                 self.change(id, "set", &text("text")?, "").map(|_| format!("Replaced the text of note {id}."))
+            }
+            "create_tab" => {
+                let id = id()?;
+                self.change(id, "tab_create", &text("text")?, "").map(|_| format!("Added a tab to note {id}."))
+            }
+            "update_tab" => {
+                let id = id()?;
+                let tab = tab()?;
+                self.change(id, "tab_update", &tab.to_string(), &text("text")?)
+                    .map(|_| format!("Replaced the text of tab {tab} in note {id}."))
+            }
+            "delete_tab" => {
+                let id = id()?;
+                let tab = tab()?;
+                self.change(id, "tab_delete", &tab.to_string(), "")
+                    .map(|_| format!("Deleted tab {tab} from note {id}."))
             }
             "trash_note" => {
                 let id = id()?;
@@ -267,6 +341,50 @@ impl Server {
                 self.store.insert(&rec).map(|id| id.to_string()).map_err(db)
             }
             "trash" => self.store.trash(note).map(|_| "ok".into()).map_err(db),
+            "tab_create" => {
+                let mut rec = self.store.note(note).map_err(db)?.ok_or("There is no such note.")?;
+                let at = rec.tabs.len();
+                rec.tabs.push(a.to_string().into());
+                rec.active_tab = at;
+                self.store.keep_version(note, self.history).map_err(db)?;
+                self.store.set_tabs(note, &rec.tabs, rec.active_tab).map_err(db)?;
+                Ok("ok".into())
+            }
+            "tab_update" => {
+                let tab = a.parse::<usize>().map_err(|_| format!("Invalid tab index: {a}"))?;
+                let mut rec = self.store.note(note).map_err(db)?.ok_or("There is no such note.")?;
+                if tab >= rec.tabs.len() {
+                    return Err(format!("There is no tab {tab} in note {note} (it has {} tabs).", rec.tabs.len()));
+                }
+                rec.tabs[tab].body = b.to_string();
+                if tab == rec.active_tab {
+                    self.store.keep_version(note, self.history).map_err(db)?;
+                }
+                self.store.set_tabs(note, &rec.tabs, rec.active_tab).map_err(db)?;
+                Ok("ok".into())
+            }
+            "tab_delete" => {
+                let tab = a.parse::<usize>().map_err(|_| format!("Invalid tab index: {a}"))?;
+                let mut rec = self.store.note(note).map_err(db)?.ok_or("There is no such note.")?;
+                if rec.tabs.len() <= 1 {
+                    return Err("A note must keep at least one tab; replace its text instead.".into());
+                }
+                if tab >= rec.tabs.len() {
+                    return Err(format!("There is no tab {tab} in note {note} (it has {} tabs).", rec.tabs.len()));
+                }
+                let was_active = tab == rec.active_tab;
+                rec.tabs.remove(tab);
+                if tab < rec.active_tab {
+                    rec.active_tab -= 1;
+                } else if was_active {
+                    rec.active_tab = rec.active_tab.min(rec.tabs.len() - 1);
+                }
+                if was_active {
+                    self.store.keep_version(note, self.history).map_err(db)?;
+                }
+                self.store.set_tabs(note, &rec.tabs, rec.active_tab).map_err(db)?;
+                Ok("ok".into())
+            }
             _ => {
                 let rec = self.store.note(note).map_err(db)?.ok_or("There is no such note.")?;
                 let body = crate::agent::apply(rec.body(), op, a, b)?;
@@ -282,6 +400,8 @@ const INSTRUCTIONS: &str = "Stick-itt is the user's sticky notes. Each note is M
 Besides headings, lists, quotes and code it understands: to-dos `- [ ] task` / `- [x] done`, colour badges \
 `==green:On track==` (yellow, gray, brown, orange, green, blue, purple, pink, red), text colours `{red: text}`, \
 callouts `> 💡 text`, tables, reminders typed as `@fri 9am`, and links to other notes as `[[Note title]]`. \
+A note can have several tabs: list_tabs shows them, read_tab reads one, and create_tab, update_tab and \
+delete_tab change one tab without touching the rest. \
 Prefer append_to_note and replace_in_note over update_note for small changes: they keep the rest of the note \
 exactly as the user left it. Changes appear in the open note right away and can be undone there.";
 
@@ -314,7 +434,7 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
         assert!(s.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let r = call(&s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 12);
         let r = call(&s, r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#);
         assert_eq!(r["error"]["code"], -32601);
     }
@@ -341,11 +461,37 @@ mod tests {
     }
 
     #[test]
+    fn tabs_round_trip_without_the_app() {
+        let s = server();
+        let (out, err) = tool(&s, "create_note", json!({"text": "# Groceries\n- [ ] Milk"}));
+        assert!(!err, "{out}");
+        let id: i64 = out.trim_start_matches("Created note ").trim_end_matches('.').parse().unwrap();
+        let (tabs, err) = tool(&s, "list_tabs", json!({"id": id}));
+        assert!(!err, "{tabs}");
+        assert_eq!(tabs, "0 · Groceries (active)");
+        assert_eq!(tool(&s, "read_tab", json!({"id": id, "tab": 0})).0, "# Groceries\n- [ ] Milk");
+        assert!(!tool(&s, "create_tab", json!({"id": id, "text": "# Steps\n- [ ] Walk"})).1);
+        let tabs = tool(&s, "list_tabs", json!({"id": id})).0;
+        assert!(tabs.contains("0 · Groceries\n"), "{tabs}");
+        assert!(tabs.contains("1 · Steps (active)"), "{tabs}");
+        assert_eq!(tool(&s, "read_note", json!({"id": id})).0, "# Steps\n- [ ] Walk");
+        assert!(!tool(&s, "update_tab", json!({"id": id, "tab": 0, "text": "# Shopping"})).1);
+        assert_eq!(tool(&s, "read_tab", json!({"id": id, "tab": 0})).0, "# Shopping");
+        assert_eq!(tool(&s, "read_note", json!({"id": id})).0, "# Steps\n- [ ] Walk", "other tabs stay put");
+        assert!(!tool(&s, "delete_tab", json!({"id": id, "tab": 0})).1);
+        assert_eq!(tool(&s, "list_tabs", json!({"id": id})).0, "0 · Steps (active)");
+        assert!(tool(&s, "delete_tab", json!({"id": id, "tab": 0})).1, "the last tab stays");
+        assert!(tool(&s, "read_tab", json!({"id": id, "tab": 5})).1);
+        assert!(tool(&s, "list_tabs", json!({})).1, "id is required");
+    }
+
+    #[test]
     fn read_only_hides_changes() {
         let mut s = server();
         s.read_only = true;
         let r = call(&s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 4);
         assert!(tool(&s, "create_note", json!({"text": "x"})).1);
+        assert!(tool(&s, "create_tab", json!({"id": 1, "text": "x"})).1);
     }
 }

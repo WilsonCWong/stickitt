@@ -491,6 +491,50 @@ impl App {
             self.run(el, id, Cmd::Delete);
             return Ok("ok".into());
         }
+        if matches!(edit.op.as_str(), "tab_create" | "tab_update" | "tab_delete") {
+            let tab = if edit.op == "tab_create" {
+                None
+            } else {
+                Some(edit.a.parse::<usize>().map_err(|_| format!("Invalid tab index: {}", edit.a))?)
+            };
+            let len = self.notes.get(&id).map_or(0, |n| n.tab_count());
+            let active = self.notes.get(&id).map_or(usize::MAX, |n| n.active_tab());
+            if let Some(t) = tab {
+                if edit.op == "tab_update" && t >= len {
+                    return Err(format!("There is no tab {t} in note {} (it has {len} tabs).", edit.note));
+                }
+                if edit.op == "tab_delete" {
+                    if len <= 1 {
+                        return Err("A note must keep at least one tab; replace its text instead.".into());
+                    }
+                    if t >= len {
+                        return Err(format!("There is no tab {t} in note {} (it has {len} tabs).", edit.note));
+                    }
+                }
+            }
+            self.flush();
+            if tab.is_none_or(|t| t == active) {
+                let _ = self.store.keep_version(edit.note, self.shared.config.general.history);
+            }
+            match edit.op.as_str() {
+                "tab_create" => {
+                    let Some(n) = self.notes.get_mut(&id) else { return Err("There is no such note.".into()) };
+                    n.add_tab_from_agent(&edit.a, &mut self.shared);
+                }
+                "tab_update" => {
+                    let t = tab.unwrap_or(0);
+                    let Some(n) = self.notes.get_mut(&id) else { return Err("There is no such note.".into()) };
+                    n.update_tab_from_agent(t, &edit.b, &mut self.shared)?;
+                }
+                _ => {
+                    let t = tab.unwrap_or(0);
+                    let Some(n) = self.notes.get_mut(&id) else { return Err("There is no such note.".into()) };
+                    n.delete_tab_from_agent(t)?;
+                }
+            }
+            self.dock_stale = true;
+            return Ok("ok".into());
+        }
         let body = self.notes.get(&id).map(|n| n.text().to_string()).unwrap_or_default();
         let text = crate::agent::apply(&body, &edit.op, &edit.a, &edit.b)?;
         self.flush();
@@ -893,6 +937,7 @@ impl App {
                     tint: n.color,
                     icon: n.icon.clone(),
                     reminder: n.reminder.is_some(),
+                    tab_count: n.tab_count(),
                     list: n.list,
                     here: if n.shown && !n.user_hidden {
                         self.desktops.is_current(&n.window)
@@ -915,6 +960,7 @@ impl App {
                 tint: rec.color,
                 icon: rec.icon,
                 reminder: false,
+                tab_count: rec.tabs.len(),
                 list: rec.list,
                 here: true,
                 hidden: false,

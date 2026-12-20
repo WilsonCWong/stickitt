@@ -219,7 +219,8 @@ note comes to the front with a chime and glows until you snooze it or mark it do
 
 Rest the pointer on the right edge of the screen (or press
 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd>) and every note slides out. Click one to bring it
-up, or start typing to search. Drag the dock to either edge; <kbd>Ctrl</kbd>+scroll resizes it.
+up, or start typing to search. A note with more than one tab shows its tab count as a badge at
+the end of its card. Drag the dock to either edge; <kbd>Ctrl</kbd>+scroll resizes it.
 
 Right-click it for **profiles** (sets of lists, such as Work and Home), **lists**, the
 **trash**, **Export all notes**, the view (compact, detailed or icons) and **Settings**.
@@ -262,9 +263,9 @@ Every shortcut can be changed or turned off; [all of them](docs/SETTINGS.md#shor
 ## AI agents (MCP)
 
 AI agents such as Claude, Cursor or Claude Code can list, search, read, create and edit your
-notes through the [Model Context Protocol](https://modelcontextprotocol.io). An open note
-updates in front of you, its earlier text goes to its History, and <kbd>Ctrl</kbd>+<kbd>Z</kbd>
-undoes the change.
+notes through the [Model Context Protocol](https://modelcontextprotocol.io). They can also list,
+read, create, update and delete the tabs inside a note. An open note updates in front of you, its
+earlier text goes to its History, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes the change.
 
 Add `stickit mcp` to your agent:
 
