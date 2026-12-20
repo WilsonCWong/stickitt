@@ -1171,7 +1171,8 @@ impl Config {
             let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
             let (verb, file) = (wide("open".as_ref()), wide(path.as_os_str()));
             unsafe {
-                ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+                let none = std::ptr::null();
+                ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), none, none, SW_SHOWNORMAL);
             }
         }
         #[cfg(target_os = "macos")]

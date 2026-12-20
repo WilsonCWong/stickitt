@@ -1,0 +1,14 @@
+This file makes Stick-itt portable. While it sits next to Stick-itt.exe, everything the app
+keeps stays in this folder, and nothing is written elsewhere on the PC:
+
+  data\stickit.db    your notes
+  data\stickit.ini   the settings
+  exports\           notes you export
+
+Back up or move: quit Stick-itt, then copy the whole folder.
+Update:          quit Stick-itt, then replace Stick-itt.exe with the new one.
+Bring notes from an installed copy: quit both, then copy stickit.db and stickit.ini from
+                 %APPDATA%\Stick-itt into the data folder.
+
+Keep the folder somewhere you can write to (not Program Files).
+Without this file, Stick-itt keeps its notes in %APPDATA%\Stick-itt, like an installed copy.

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-/// Held by the running copy for its lifetime.
+/// Held by the running copy for its lifetime. Handles are numbers, so threads can take them.
 pub struct Instance {
     #[cfg(windows)]
     event: isize,
@@ -24,8 +24,7 @@ fn key_hash(key: &Path) -> u64 {
 #[cfg(windows)]
 mod imp {
     use super::Instance;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{
         CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
     };
@@ -42,12 +41,12 @@ mod imp {
         let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&format!("{base}-show")).as_ptr()) };
         let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, wide(&base).as_ptr()) };
         let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-        if mutex == 0 || !exists {
+        if mutex.is_null() || !exists {
             // The mutex handle is kept open (leaked) until the process ends.
             let agent = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&format!("{base}-agent")).as_ptr()) };
-            return Some(Instance { event, agent });
+            return Some(Instance { event: event as isize, agent: agent as isize });
         }
-        if event != 0 {
+        if !event.is_null() {
             unsafe {
                 // We were just launched by the user, so we may hand them the foreground.
                 AllowSetForegroundWindow(ASFW_ANY);
@@ -61,7 +60,7 @@ mod imp {
     pub fn poke(hash: u64) -> bool {
         let name = wide(&format!("Local\\Stick-itt-{hash:016x}-agent"));
         let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
-        if event == 0 {
+        if event.is_null() {
             return false;
         }
         unsafe {
@@ -79,7 +78,7 @@ mod imp {
             std::thread::Builder::new()
                 .name(name.into())
                 .spawn(move || loop {
-                    if unsafe { WaitForSingleObject(event, INFINITE) } != WAIT_OBJECT_0 {
+                    if unsafe { WaitForSingleObject(event as HANDLE, INFINITE) } != WAIT_OBJECT_0 {
                         return;
                     }
                     f();
