@@ -463,13 +463,9 @@ fn encode_path(path: &str) -> String {
     out
 }
 
-/// The web, mail or file address of the link at byte `col` of `line`: a `[text](url)` or a
-/// bare `https://…` / `file://…`. Anything else (scripts, other schemes) is not a link to open.
-pub fn link_at(line: &str, col: usize) -> Option<&str> {
-    link_span(line, col).map(|(_, url)| url)
-}
-
-/// `link_at`, with the bytes of `line` the link covers.
+/// The web, mail or file address of the link at byte `col` of `line`, with the bytes it covers:
+/// a `[text](url)` or a bare `https://…` / `file://…`. Anything else (scripts, other schemes)
+/// is not a link to open.
 pub fn link_span(line: &str, col: usize) -> Option<(Range<usize>, &str)> {
     let bytes = line.as_bytes();
     // An image's `[alt](url)` is not a link to open; clicking the picture edits the note.
@@ -521,10 +517,12 @@ pub fn link_span(line: &str, col: usize) -> Option<(Range<usize>, &str)> {
         }
         i = close + 1;
     }
-    let start = line[..col.min(line.len())].rfind(char::is_whitespace).map_or(0, |k| k + 1);
+    let limit = col.min(line.len());
+    let start = line[..limit].rfind(char::is_whitespace).map_or(0, |k| k + 1);
     let end = line[start..].find(char::is_whitespace).map_or(line.len(), |k| start + k);
     let word = line[start..end].trim_end_matches(['.', ',', ')', ';']);
-    safe_url(word).then_some((start..start + word.len(), word))
+    let span = start..start + word.len();
+    (span.contains(&col) && safe_url(word)).then_some((span, word))
 }
 
 /// The note title of the `[[note link]]` at byte `col` of `line`.
@@ -756,6 +754,10 @@ fn find_closer(b: &[u8], from: usize, to: usize, c: u8, dl: usize) -> Option<usi
 mod tests {
     use super::*;
 
+    fn link_at(line: &str, col: usize) -> Option<&str> {
+        link_span(line, col).map(|(_, url)| url)
+    }
+
     #[test]
     fn note_links() {
         let t = "see [[Release v2.4]] and [docs](https://x.dev)";
@@ -775,6 +777,9 @@ mod tests {
         assert_eq!(link_span(t, t.find("docs").unwrap()).map(|(r, _)| &t[r]), Some("[docs](https://x.dev)"));
         let bare = "see https://x.dev/a. ok";
         assert_eq!(link_span(bare, 6).map(|(r, _)| &bare[r]), Some("https://x.dev/a"));
+        assert_eq!(link_at(bare, bare.rfind('.').unwrap()), None, "trailing punctuation is not the link");
+        assert_eq!(link_at(bare, bare.len()), None, "the end of the line is not the link");
+        assert_eq!(link_at("https://x.dev", 13), None, "empty space past a bare link is not the link");
         assert_eq!(style("[[open")[2] & (LINK | NOTE_LINK), 0, "an unclosed link is plain text");
     }
 

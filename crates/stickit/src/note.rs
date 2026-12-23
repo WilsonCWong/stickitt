@@ -4967,12 +4967,6 @@ impl Note {
         (ls + info.indent <= off && off <= ls + at + 3).then_some((ls, le))
     }
 
-    /// The web, mail or file address of the link at byte `off`, if any.
-    fn link_at(&self, off: usize) -> Option<&str> {
-        let (ls, le) = self.doc.line_bounds(off);
-        markdown::link_at(&self.doc.text[ls..le], off - ls)
-    }
-
     /// The audio player control under a window point: its play/pause button, or a fraction of
     /// its progress track.
     fn audio_hit(&self, x: f64, y: f64) -> Option<AudioHit> {
@@ -5250,7 +5244,7 @@ impl Note {
             Zone::Bar | Zone::TabBar | Zone::Outside => CursorIcon::Default,
             Zone::Text => {
                 let off = self.hit_window(x, y);
-                let link = (!self.raw_line_at(off) && self.link_at(off).is_some())
+                let link = (!self.raw_line_at(off) && self.link_under_pointer(x, y).is_some())
                     || (self.link_hint.is_some() && self.open_key_held());
                 let player = self.audio_hit(x, y).is_some();
                 if self.checkbox_at(off).is_some() || link || player {
@@ -5300,14 +5294,26 @@ impl Note {
         };
         let range = ls + range.start..ls + range.end;
         // Only over the link's own text, not the empty space past the end of its line.
+        self.over_range(range.clone(), x, y).then_some((range, label))
+    }
+
+    /// Whether a window point lies over the rendered text of a doc range.
+    fn over_range(&self, range: std::ops::Range<usize>, x: f64, y: f64) -> bool {
         let (cx, cy, _, _) = self.content_rect();
         let (px, py) = (x as f32 - cx, y as f32 - cy + self.scroll);
         let rects =
             self.span_rects(self.cursor_at(self.to_display(range.start)), self.cursor_at(self.to_display(range.end)));
-        rects
-            .iter()
-            .any(|&(rx, ry, rw, rh)| px >= rx - 2.0 && px <= rx + rw + 2.0 && py >= ry && py <= ry + rh)
-            .then_some((range, label))
+        rects.iter().any(|&(rx, ry, rw, rh)| px >= rx - 2.0 && px <= rx + rw + 2.0 && py >= ry && py <= ry + rh)
+    }
+
+    /// The web link under a window point, only when the pointer is over the link's text.
+    fn link_under_pointer(&self, x: f64, y: f64) -> Option<&str> {
+        let off = self.hit_window(x, y);
+        let (ls, le) = self.doc.line_bounds(off);
+        let line = &self.doc.text[ls..le];
+        let col = off.saturating_sub(ls).min(line.len());
+        let (r, url) = markdown::link_span(line, col)?;
+        self.over_range(ls + r.start..ls + r.end, x, y).then_some(url)
     }
 
     /// Ctrl (⌘ on macOS) is down: a click on a link opens it.
@@ -5455,7 +5461,7 @@ impl Note {
                 // Markdown (`[text](url)`) is shown for editing, so there it still takes
                 // Ctrl/Cmd+click.
                 if count == 1 && !shift && (mod_open || !self.raw_line_at(off)) {
-                    if let Some(url) = self.link_at(off) {
+                    if let Some(url) = self.link_under_pointer(x, y) {
                         crate::input::open_link(url, shared.config.general.file_manager);
                         return None;
                     }
