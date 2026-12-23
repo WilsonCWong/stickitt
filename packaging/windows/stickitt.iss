@@ -30,7 +30,7 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 ; Upgrades close the running copy first (and offer to restart it).
-CloseApplications=yes
+CloseApplications=force
 RestartApplications=yes
 
 [Tasks]
