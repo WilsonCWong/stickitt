@@ -5851,7 +5851,7 @@ impl Note {
             if rect.0 + rect.2 > clip.0 && rect.0 < clip.0 + clip.2 {
                 let (title, text_w) = &titles[i];
                 let close =
-                    show_close.then(|| (x + w - pad - close_w, clip.1 + (clip.3 - close_w) / 2.0, close_w, close_w));
+                    show_close.then_some((x + w - pad - close_w, clip.1 + (clip.3 - close_w) / 2.0, close_w, close_w));
                 let visible = |r: gfx::Rect| r.0 >= clip.0 && r.0 + r.2 <= clip.0 + clip.2;
                 let close = close.filter(|&r| visible(r));
                 let hit =
